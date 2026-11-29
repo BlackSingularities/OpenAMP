@@ -1,12 +1,27 @@
-# OpenAMP
+<!-- header:start -->
+<h1 align="center">OpenAMP</h1>
 
-<!-- posters:start -->
 <p align="center">
-  <img src="docs/posters/android.png" alt="OpenAMP – Android" width="460">
+  <a href="https://redzikowski.com/portfolio/openamp"><img src="docs/readme/icon.png" alt="OpenAMP" width="128" height="128"></a>
 </p>
 
-<p align="center"><a href="https://redzikowski.com/portfolio/openamp">redzikowski.com/portfolio/openamp</a></p>
-<!-- posters:end -->
+<p align="center">
+  <strong>Odtwarzacz dla tych, którzy mają własną muzykę: biblioteka, teksty LRC, korektor, wizualizacje i widżety.</strong><br>
+  <em>A player for people with their own music: library, LRC lyrics, equaliser, visualisations and widgets.</em>
+</p>
+
+<p align="center">
+  <a href="https://redzikowski.com/portfolio/openamp"><img alt="download" src="https://img.shields.io/github/v/release/BlackSingularities/OpenAMP?label=download&color=fe7d37&filter=v*"></a>
+  <a href="https://buycoffee.to/adamredzikowski"><img alt="support buycoffee.to" src="https://img.shields.io/badge/support-buycoffee.to-ff5f5f"></a>
+  <img alt="Android 10+" src="https://img.shields.io/badge/Android-10%2B-34A853">
+</p>
+
+<p align="center">
+  <img src="docs/readme/screenshot-1.webp" alt="Biblioteka utworów z miniodtwarzaczem" width="260">
+  <img src="docs/readme/screenshot-2.webp" alt="Ekran odtwarzania z taśmą utworu" width="260">
+  <img src="docs/readme/screenshot-3.webp" alt="OpenAMP – Odtwarzacz (Android)" width="260">
+</p>
+<!-- header:end -->
 
 Odtwarzacz muzyki na Androida (10+) o otwartym kodzie źródłowym. Kotlin, Jetpack Compose, Media3/ExoPlayer.
 
@@ -45,3 +60,13 @@ MIT
 **Projekt i wykonanie: [redzikowski.com](https://redzikowski.com)**
 
 <a href="https://buycoffee.to/adamredzikowski" target="_blank"><img src="https://buycoffee.to/static/img/share/share-button-dark--pl.png" style="width: 351px; height: 92px" width="351" height="92" alt="Postaw kawę dla adamredzikowski na buycoffee.to"></a>
+
+## Plakaty
+
+<!-- posters:start -->
+<p align="center">
+  <img src="docs/posters/android.png" alt="OpenAMP – Android" width="460">
+</p>
+
+<p align="center"><a href="https://redzikowski.com/portfolio/openamp">redzikowski.com/portfolio/openamp</a></p>
+<!-- posters:end -->
