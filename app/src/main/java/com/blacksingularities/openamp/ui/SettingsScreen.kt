@@ -657,6 +657,13 @@ private fun About() {
             Text("☕", fontSize = 16.sp)
             Text(tr("Postaw kawę"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.padding(start = 8.dp))
         }
+        Row(
+            Modifier.padding(top = 8.dp).clip(CircleShape).background(androidx.compose.ui.graphics.Color(0xFF0070BA))
+                .clickable { open("https://paypal.me/AdamRedzikowski") }.padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("PayPal", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = androidx.compose.ui.graphics.Color.White)
+        }
     }
 }
 
