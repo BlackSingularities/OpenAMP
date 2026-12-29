@@ -1,5 +1,8 @@
 package com.blacksingularities.openamp.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,6 +60,14 @@ fun DetailScreen(vm: MainViewModel, route: Route.Detail, bottomPadding: Dp) {
     val s by vm.settings.collectAsState()
 
     val cur by Graph.curator.state.collectAsState()
+    val rules = if (route.kind == DetailKind.SMART) data.rulePlaylists.firstOrNull { "rule:" + it.id == route.key } else null
+    // Utwory playlisty razem z miejscem w zapisanej liście: część może być ukryta albo na wyjętej karcie.
+    val entries = remember(route, all, data.playlists) {
+        if (route.kind != DetailKind.PLAYLIST) emptyList() else {
+            val byId = all.associateBy { it.id }
+            data.playlists.firstOrNull { it.id == route.key }?.trackIds.orEmpty().mapIndexedNotNull { i, id -> byId[id]?.let { i to it } }
+        }
+    }
     val (title, subtitle, tracks) = remember(route, all, data, cur) {
         when (route.kind) {
             DetailKind.ALBUM -> {
@@ -77,8 +88,7 @@ fun DetailScreen(vm: MainViewModel, route: Route.Detail, bottomPadding: Dp) {
             }
             DetailKind.PLAYLIST -> {
                 val p = data.playlists.firstOrNull { it.id == route.key }
-                val byId = all.associateBy { it.id }
-                Triple(p?.name ?: "", tr("Playlisty"), p?.trackIds?.mapNotNull { byId[it] } ?: emptyList())
+                Triple(p?.name ?: "", tr("Playlisty"), entries.map { it.second })
             }
             DetailKind.MIX -> {
                 val byId = all.associateBy { it.id }
@@ -95,7 +105,7 @@ fun DetailScreen(vm: MainViewModel, route: Route.Detail, bottomPadding: Dp) {
                 val c = cur.categories.firstOrNull { it.id == route.key }
                 Triple(c?.name ?: "", c?.description?.ifBlank { null } ?: tr("Kategorie AI"), c?.trackIds?.mapNotNull { byId[it] } ?: emptyList())
             }
-            DetailKind.SMART -> {
+            DetailKind.SMART -> if (route.key.startsWith("rule:")) Triple(rules?.name ?: "", tr("Inteligentna playlista"), rules?.tracks(all, data) ?: emptyList()) else {
                 val k = SmartList.valueOf(route.key)
                 Triple(k.label(), tr("Inteligentne playlisty"), LibraryOps.smart(all, k, data))
             }
@@ -103,6 +113,9 @@ fun DetailScreen(vm: MainViewModel, route: Route.Detail, bottomPadding: Dp) {
     }
     var renaming by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    var editRules by remember { mutableStateOf(false) }
+    if (editRules && rules != null) RuleEditor(vm, rules) { editRules = false }
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/x-mpegurl")) { uri -> if (uri != null) vm.exportM3u(uri, title, tracks) }
     if (renaming) NameDialog(tr("Zmień nazwę"), tr("Nazwa playlisty"), title, { renaming = false }) {
         Graph.userData.renamePlaylist(route.key, it); renaming = false
     }
@@ -128,12 +141,16 @@ fun DetailScreen(vm: MainViewModel, route: Route.Detail, bottomPadding: Dp) {
                 Row(Modifier.statusBarsPadding().padding(4.dp).fillMaxWidth()) {
                     IconButton(onClick = { vm.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("Wstecz"), tint = Flat.Fg) }
                     Spacer(Modifier.weight(1f))
-                    if (route.kind == DetailKind.PLAYLIST) Box {
+                    if (route.kind == DetailKind.PLAYLIST || rules != null) Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, tr("Więcej"), tint = Flat.Fg) }
                         CompactMenu(menu, { menu = false }) {
-                            CMenuItem(tr("Zmień nazwę"), Icons.Rounded.Edit) { menu = false; renaming = true }
+                            if (rules != null) CMenuItem(tr("Edytuj reguły"), Icons.Rounded.Edit) { menu = false; editRules = true }
+                            else CMenuItem(tr("Zmień nazwę"), Icons.Rounded.Edit) { menu = false; renaming = true }
+                            CMenuItem(tr("Eksportuj (M3U)"), Icons.Rounded.FileUpload, enabled = tracks.isNotEmpty()) {
+                                menu = false; export.launch(title.replace(Regex("[\\\\/:*?\"<>|]"), "_") + ".m3u8")
+                            }
                             CMenuItem(tr("Usuń playlistę"), Icons.Rounded.Delete, danger = true) {
-                                menu = false; Graph.userData.deletePlaylist(route.key); vm.back()
+                                menu = false; vm.back(); if (rules != null) vm.deleteRules(rules.id) else vm.deletePlaylist(route.key)
                             }
                         }
                     }
@@ -151,7 +168,10 @@ fun DetailScreen(vm: MainViewModel, route: Route.Detail, bottomPadding: Dp) {
         showArt = route.kind != DetailKind.ALBUM,
         numbered = route.kind == DetailKind.ALBUM,
         menuExtra = if (route.kind == DetailKind.PLAYLIST) { index ->
-            { close -> MenuItem(tr("Usuń z playlisty"), Icons.Rounded.RemoveCircleOutline) { Graph.userData.removeFromPlaylist(route.key, index); close() } }
+            { close -> MenuItem(tr("Usuń z playlisty"), Icons.Rounded.RemoveCircleOutline) { entries.getOrNull(index)?.let { (raw, t) -> Graph.userData.removeFromPlaylist(route.key, raw, t.id) }; close() } }
+        } else null,
+        onMove = if (route.kind == DetailKind.PLAYLIST) { from, to ->
+            if (from in entries.indices && to in entries.indices) Graph.userData.movePlaylistItem(route.key, entries[from].first, entries[to].first)
         } else null,
     )
 }

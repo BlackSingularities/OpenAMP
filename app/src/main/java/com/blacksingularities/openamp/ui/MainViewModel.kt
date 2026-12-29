@@ -1,5 +1,10 @@
 package com.blacksingularities.openamp.ui
 
+import com.blacksingularities.openamp.data.Backup
+import com.blacksingularities.openamp.data.DeviceIndex
+import com.blacksingularities.openamp.data.M3u
+import com.blacksingularities.openamp.data.UserDataStore
+import kotlinx.coroutines.flow.first
 import android.app.Application
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -28,6 +33,7 @@ import com.blacksingularities.openamp.update.UpdateState
 import com.blacksingularities.openamp.update.UpdateWorker
 import com.blacksingularities.openamp.update.isNewer
 import com.blacksingularities.openamp.update.parseRelease
+import com.blacksingularities.openamp.i18n.plural
 import com.blacksingularities.openamp.i18n.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -101,13 +107,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var queueOpen by mutableStateOf(false)
     /** Pliki do usunięcia z urządzenia (potwierdzenie i zgoda systemu w [DeleteHost]). */
     var deleteRequest by mutableStateOf<List<Track>?>(null)
+    /** Utwór, którego znaczniki są edytowane ([TagEditHost]). */
+    var tagEdit by mutableStateOf<Track?>(null)
     var showLyrics by mutableStateOf(Graph.settings.value.lyricsByDefault)
     var query by mutableStateOf("")
-    /** Pole wyszukiwania nad bieżącą listą (biblioteka, kolejka) – bez osobnego widoku. */
+    /** Pole wyszukiwania nad bieżącą listą (biblioteka, kolejka); zakres – ta lista albo wszystkie – w ustawieniu searchAll. */
     var searchOpen by mutableStateOf(false)
     fun closeSearch() { searchOpen = false; query = "" }
+    /** Wyniki widać na ekranie listy; lista otwarta z wyników leży na nich i „wstecz” do nich wraca. */
+    val searchVisible: Boolean get() = searchOpen && (route == Route.Library || route == Route.Queue)
+
     /** Kolejka i listy utworów biblioteki filtrują się w miejscu; skądinąd – lista wszystkich utworów. */
     fun openSearch() {
+        if (searchOpen) while (route is Route.Detail) stack.removeAt(stack.lastIndex)
         val tab = settings.value.tab
         if (route != Route.Queue && !(route == Route.Library && !libraryRoot && tab.isTrackList)) {
             goTab(Route.Library); libraryRoot = false
@@ -116,8 +128,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         searchOpen = true
     }
 
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
-    val messages: SharedFlow<String> = _messages
+    /** Wyniki wyszukiwania stają się nową bieżącą listą odtwarzania; widok przechodzi do niej. */
+    fun playAsNewQueue(list: List<Track>) {
+        if (list.isEmpty()) return
+        if (!player.state.value.connected) { message(tr("Odtwarzacz jeszcze się uruchamia – spróbuj ponownie")); return }
+        player.play(list)
+        goTab(Route.Queue)
+        message(tr("Nowa bieżąca lista: {0}", plural(list.size, "{0} utwór", "{0} utwory", "{0} utworów")))
+    }
+
+    /** Komunikat na dole ekranu; [undo] – przycisk „Cofnij”. */
+    class Message(val text: String, val undo: (() -> Unit)?)
+
+    private val _messages = MutableSharedFlow<Message>(extraBufferCapacity = 4)
+    val messages: SharedFlow<Message> = _messages
 
     val currentTrack: StateFlow<Track?> = combine(player.state.map { it.trackId }.distinctUntilChanged(), tracks) { id, list ->
         id?.let { i -> Graph.library.get(i) ?: list.firstOrNull { it.id == i } }
@@ -142,6 +166,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val offsets = app.getSharedPreferences("openamp_lyrics_offset", 0)
 
     init {
+        viewModelScope.launch {
+            // Komunikat dopiero, gdy ekran zacznie je odbierać.
+            _messages.subscriptionCount.first { it > 0 }
+            when (Graph.userData.recovery) {
+                UserDataStore.Recovery.FROM_BACKUP -> message(tr("Plik z playlistami był uszkodzony – wczytano poprzednią zapisaną wersję"))
+                UserDataStore.Recovery.LOST -> message(tr("Nie udało się odczytać playlist i statystyk. Uszkodzony plik został zachowany."))
+                else -> Unit
+            }
+        }
         viewModelScope.launch {
             currentTrack.collect { t -> onTrackChanged(t) }
         }
@@ -243,7 +276,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         when {
             queueOpen -> queueOpen = false
             menuOpen -> menuOpen = false
-            searchOpen -> closeSearch()
+            searchVisible -> closeSearch()
             route == Route.Library && !libraryRoot -> { closeSearch(); libraryRoot = true }
             stack.size > 1 -> stack.removeAt(stack.lastIndex)
             else -> return false
@@ -251,7 +284,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
-    fun message(text: String) { _messages.tryEmit(text) }
+    fun message(text: String, undo: (() -> Unit)? = null) { _messages.tryEmit(Message(text, undo)) }
 
     // ---------- Ustawienia ----------
 
@@ -272,6 +305,91 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val err = Graph.curator.analyze(Graph.library.tracks.value, userData.value, I18n.english)
             message(if (err != null) tr("Analiza nie powiodła się: {0}", err) else tr("Gotowe – nowe kategorie i miksy"))
+        }
+    }
+
+    // ---------- Playlisty i kopia zapasowa ----------
+
+    fun deletePlaylist(id: String) {
+        val list = userData.value.playlists
+        val at = list.indexOfFirst { it.id == id }
+        if (at < 0) return
+        Graph.userData.deletePlaylist(id)
+        message(tr("Usunięto playlistę {0}", list[at].name)) { Graph.userData.restorePlaylist(list[at], at) }
+    }
+
+    fun deleteRules(id: String) {
+        val p = userData.value.rulePlaylists.firstOrNull { it.id == id } ?: return
+        Graph.userData.deleteRules(id)
+        message(tr("Usunięto playlistę {0}", p.name)) { Graph.userData.saveRules(p) }
+    }
+
+    fun clearQueue() {
+        val undo = player.clearQueue() ?: return
+        message(tr("Wyczyszczono kolejkę"), undo)
+    }
+
+    private fun writeText(uri: Uri, done: String, text: () -> String) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { getApplication<Application>().contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text().toByteArray()) } }
+            }.onSuccess { message(done) }.onFailure { message(tr("Nie udało się zapisać pliku: {0}", it.message ?: "")) }
+        }
+    }
+
+    private suspend fun readText(uri: Uri): String = withContext(Dispatchers.IO) {
+        val b = getApplication<Application>().contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+        // Starsze pliki .m3u bywają zapisane w stronie kodowej Windows.
+        runCatching { Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(b)).toString() }.getOrElse { String(b, java.nio.charset.Charset.forName("windows-1250")) }
+    }
+
+    fun exportBackup(uri: Uri) = writeText(uri, tr("Zapisano kopię zapasową")) { Backup.write(Graph.userData.value, Graph.userData.device + Graph.userData.refs) }
+
+    fun restoreBackup(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                Graph.ensureScanned()
+                val text = readText(uri)
+                withContext(Dispatchers.Default) { Backup.read(text, DeviceIndex(Graph.library.device.orEmpty())) }
+            }.onSuccess { r ->
+                val before = Graph.userData.value
+                Graph.userData.replace(Backup.merge(before, r.data))
+                message(
+                    if (r.missing > 0) tr("Przywrócono kopię – nie znaleziono plików: {0}", r.missing) else tr("Przywrócono kopię zapasową"),
+                ) { Graph.userData.replace(before) }
+            }.onFailure { message(tr("To nie jest kopia zapasowa OpenAMP albo plik jest uszkodzony")) }
+        }
+    }
+
+    fun exportM3u(uri: Uri, name: String, tracks: List<Track>) = writeText(uri, tr("Wyeksportowano playlistę {0}", name)) { M3u.write(name, tracks) }
+
+    fun importM3u(uris: List<Uri>) {
+        viewModelScope.launch {
+            Graph.ensureScanned()
+            var added = 0
+            var missing = 0
+            uris.forEach { uri ->
+                runCatching {
+                    val text = readText(uri)
+                    val file = withContext(Dispatchers.IO) {
+                        getApplication<Application>().contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                    }
+                    val found = withContext(Dispatchers.Default) { M3u.match(M3u.parse(text), Graph.library.tracks.value) }
+                    missing += found.count { it == null }
+                    val ids = found.mapNotNull { it?.id }
+                    if (ids.isNotEmpty()) {
+                        Graph.userData.createPlaylist(M3u.name(text) ?: file?.substringBeforeLast('.') ?: tr("Nowa playlista"), ids)
+                        added++
+                    }
+                }
+            }
+            message(
+                when {
+                    added == 0 -> tr("Nie znaleziono w bibliotece żadnego utworu z tej playlisty")
+                    missing > 0 -> tr("Zaimportowano playlisty: {0}, brakujące utwory: {1}", added, missing)
+                    else -> tr("Zaimportowano playlisty: {0}", added)
+                },
+            )
         }
     }
 

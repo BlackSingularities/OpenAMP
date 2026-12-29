@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 i starsze: klucze API i tokeny nie trafiają do kopii zapasowej. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="openamp_ai.xml" />
+    <exclude domain="sharedpref" path="openamp_secrets.xml" />
+</full-backup-content>

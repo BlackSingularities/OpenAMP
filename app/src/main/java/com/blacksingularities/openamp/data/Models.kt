@@ -21,8 +21,12 @@ data class Track(
     val size: Long,
     val path: String,
     val mime: String,
+    /** Adres pliku otwartego spoza biblioteki; null – plik z MediaStore. */
+    val externalUri: String? = null,
 ) {
-    val uri: Uri get() = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+    val uri: Uri get() = externalUri?.let { Uri.parse(it) } ?: ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+    /** Tekst przeszukiwany (bez wielkich liter i znaków diakrytycznych), liczony raz na utwór. */
+    val searchText: String by lazy(LazyThreadSafetyMode.PUBLICATION) { Search.fold("$title $artist $album $genre $albumArtist") }
     val folder: String get() = path.substringBeforeLast('/', "")
     val folderName: String get() = folder.substringAfterLast('/')
     val format: String

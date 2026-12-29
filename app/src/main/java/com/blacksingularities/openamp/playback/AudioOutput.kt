@@ -3,6 +3,7 @@ package com.blacksingularities.openamp.playback
 import android.content.Context
 import android.media.MediaFormat
 import android.os.Handler
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
@@ -31,7 +32,7 @@ import kotlin.math.roundToLong
  * - pomijanie ciszy tylko dla prawdziwej ciszy (poniżej −60 dBFS, co najmniej 1,5 s) i bez ściszania –
  *   domyślne ustawienia media3 brały za ciszę wszystko poniżej −30 dBFS po 100 ms i ściszały to do 10%.
  */
-class OpenAmpRenderersFactory(context: Context, private val spectrum: SpectrumProcessor) : DefaultRenderersFactory(context) {
+class OpenAmpRenderersFactory(context: Context, private val spectrum: SpectrumProcessor, private val gain: FixedGain? = null) : DefaultRenderersFactory(context) {
 
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink {
         val silence = SilenceSkippingAudioProcessor(
@@ -42,11 +43,11 @@ class OpenAmpRenderersFactory(context: Context, private val spectrum: SpectrumPr
             /* silenceThresholdLevel = */ 32,
         )
         val inner = DefaultAudioSink.Builder(context)
-            .setAudioProcessorChain(DefaultAudioSink.DefaultAudioProcessorChain(arrayOf<AudioProcessor>(RateLimiter(), DspProcessor(), spectrum), silence, SonicAudioProcessor()))
+            .setAudioProcessorChain(DefaultAudioSink.DefaultAudioProcessorChain(arrayOf<AudioProcessor>(RateLimiter(), DspProcessor(fixedGain = gain), spectrum), silence, SonicAudioProcessor()))
             // Float trafia do AudioTrack bez zamiany na 16 bitów (tor hi-res poniżej).
             .setEnableFloatOutput(true)
             .build()
-        return OpenAmpAudioSink(inner)
+        return OpenAmpAudioSink(inner, gain)
     }
 
     override fun buildAudioRenderers(
@@ -118,11 +119,11 @@ private class HiResAudioRenderer(
  * (działają tylko w 16 bitach), zamienia hi-res na 16 bitów z ditheringiem i zostawia resztę zwykłemu torowi.
  * Przy każdej konfiguracji (nowy utwór) przekazuje jego ReplayGain do procesora.
  */
-class OpenAmpAudioSink(sink: AudioSink) : ForwardingAudioSink(sink) {
+class OpenAmpAudioSink(sink: AudioSink, private val gain: FixedGain? = null) : ForwardingAudioSink(sink) {
     private enum class Mode { PASS, HIRES, TO16 }
 
-    private val dsp = DspProcessor(floatOutput = true)
-    private val spectrum = SpectrumProcessor()
+    private val dsp = DspProcessor(floatOutput = true, fixedGain = gain)
+    private val spectrum = SpectrumProcessor(publish = gain == null)
     private var mode = Mode.PASS
     private var format: Format? = null
     private var bufferSize = 0
@@ -157,8 +158,10 @@ class OpenAmpAudioSink(sink: AudioSink) : ForwardingAudioSink(sink) {
 
     override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
         // Utwór, który za chwilę trafi na wyjście – jego ReplayGain zacznie obowiązywać na granicy w procesorze.
-        val (track, album) = ReplayGain.fromMetadata(inputFormat.metadata)
-        Dsp.stageReplayGain(track, album)
+        if (gain == null) {
+            val (track, album) = ReplayGain.fromMetadata(inputFormat.metadata)
+            Dsp.stageReplayGain(track, album)
+        }
         format = inputFormat
         bufferSize = specifiedBufferSize
         channelMap = outputChannels
@@ -270,3 +273,12 @@ class OpenAmpAudioSink(sink: AudioSink) : ForwardingAudioSink(sink) {
         reconfigure = false
     }
 }
+
+/**
+ * Przewijanie także w plikach bez tablicy przewijania (MP3 z nagłówkiem Xing bez spisu, VBR bez nagłówka,
+ * AAC ADTS, AMR). Domyślnie ExoPlayer uznaje je za nieprzewijalne – pasek w aplikacji i w systemowym
+ * widżecie multimediów przestawał wtedy działać, choć utwór grał dalej.
+ */
+fun audioExtractors(): DefaultExtractorsFactory = DefaultExtractorsFactory()
+    .setConstantBitrateSeekingEnabled(true)
+    .setConstantBitrateSeekingAlwaysEnabled(true)

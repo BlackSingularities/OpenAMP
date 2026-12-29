@@ -1,19 +1,25 @@
 package com.blacksingularities.openamp.data
 
+import android.content.Context
 import com.blacksingularities.openamp.BuildConfig
+import com.blacksingularities.openamp.Graph
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
 /**
  * Scrobbling do ListenBrainz: „teraz gra” przy zmianie utworu i zapis odsłuchu, gdy utwór zostanie zaliczony.
  * Token użytkownika z https://listenbrainz.org/settings/ – zostaje na telefonie.
+ * Odsłuchy trafiają najpierw do pliku i znikają z niego dopiero po przyjęciu przez serwer – brak sieci ich nie gubi.
  */
 object ListenBrainz {
     private const val API = "https://api.listenbrainz.org/1"
@@ -21,24 +27,64 @@ object ListenBrainz {
 
     fun playingNow(token: String, t: Track) {
         if (token.isBlank()) return
-        scope.launch { runCatching { submit(token, "playing_now", t, null) } }
+        scope.launch { runCatching { post(token, "playing_now", listOf(listen(t, null))) } }
     }
 
-    fun scrobble(token: String, t: Track, listenedAtSec: Long) {
+    fun scrobble(context: Context, token: String, t: Track, listenedAtSec: Long) {
         if (token.isBlank()) return
-        scope.launch { runCatching { submit(token, "single", t, listenedAtSec) } }
+        scope.launch {
+            lock.withLock { write(context, (read(context) + listen(t, listenedAtSec)).takeLast(MAX_PENDING)) }
+            send(context, token)
+        }
+    }
+
+    /** Wysyła odsłuchy zaległe z czasu bez sieci. */
+    fun flushPending(context: Context) {
+        val s = Graph.settings.value
+        if (s.scrobble && s.listenBrainzToken.isNotBlank()) scope.launch { send(context, s.listenBrainzToken) }
+    }
+
+    private const val MAX_PENDING = 2000
+    private const val BATCH = 100
+    private val lock = Mutex()
+
+    private fun file(context: Context) = File(context.filesDir, "scrobbles.json")
+
+    private fun read(context: Context): List<JSONObject> = runCatching {
+        val a = JSONArray(file(context).readText())
+        List(a.length()) { a.getJSONObject(it) }
+    }.getOrDefault(emptyList())
+
+    private fun write(context: Context, list: List<JSONObject>) {
+        val f = file(context)
+        if (list.isEmpty()) { f.delete(); return }
+        val tmp = File(f.parentFile, f.name + ".tmp")
+        tmp.writeText(JSONArray(list).toString())
+        tmp.renameTo(f)
+    }
+
+    private suspend fun send(context: Context, token: String) = lock.withLock {
+        while (true) {
+            val all = read(context)
+            if (all.isEmpty()) return@withLock
+            val part = all.take(BATCH)
+            val code = runCatching { post(token, if (part.size == 1) "single" else "import", part) }.getOrDefault(0)
+            // 400 – serwer nigdy nie przyjmie tych danych; przy każdym innym błędzie czekają na następną próbę.
+            if (code != 200 && code != 400) return@withLock
+            write(context, all.drop(part.size))
+        }
     }
 
     /** Sprawdza token; zwraca nazwę użytkownika albo null, gdy token jest nieprawidłowy. */
     suspend fun validate(token: String): String? = withContext(Dispatchers.IO) {
         runCatching {
-            val body = request("$API/validate-token", token, null) ?: return@runCatching null
+            val body = request("$API/validate-token", token, null).second ?: return@runCatching null
             val o = JSONObject(body)
             if (o.optBoolean("valid")) o.optString("user_name") else null
         }.getOrNull()
     }
 
-    private fun submit(token: String, type: String, t: Track, listenedAt: Long?) {
+    private fun listen(t: Track, listenedAt: Long?): JSONObject {
         val info = JSONObject()
             .put("media_player", "OpenAMP")
             .put("submission_client", "OpenAMP")
@@ -52,11 +98,13 @@ object ListenBrainz {
         if (t.album.isNotBlank()) meta.put("release_name", t.album)
         val listen = JSONObject().put("track_metadata", meta)
         if (listenedAt != null) listen.put("listened_at", listenedAt)
-        val payload = JSONObject().put("listen_type", type).put("payload", JSONArray().put(listen))
-        request("$API/submit-listens", token, payload.toString())
+        return listen
     }
 
-    private fun request(url: String, token: String, json: String?): String? {
+    private fun post(token: String, type: String, listens: List<JSONObject>): Int =
+        request("$API/submit-listens", token, JSONObject().put("listen_type", type).put("payload", JSONArray(listens)).toString()).first
+
+    private fun request(url: String, token: String, json: String?): Pair<Int, String?> {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 8000
             readTimeout = 10000
@@ -70,7 +118,8 @@ object ListenBrainz {
             }
         }
         return try {
-            if (conn.responseCode != 200) null else conn.inputStream.bufferedReader().use { it.readText() }
+            val code = conn.responseCode
+            code to if (code != 200) null else conn.inputStream.bufferedReader().use { it.readText() }
         } finally {
             conn.disconnect()
         }

@@ -38,7 +38,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
@@ -83,15 +82,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -103,6 +98,7 @@ import com.blacksingularities.openamp.ai.CuratorStatus
 import com.blacksingularities.openamp.data.LibraryOps
 import com.blacksingularities.openamp.data.LibraryTab
 import com.blacksingularities.openamp.data.PlayStat
+import com.blacksingularities.openamp.data.Search
 import com.blacksingularities.openamp.data.SmartList
 import com.blacksingularities.openamp.data.Track
 import com.blacksingularities.openamp.data.TrackSort
@@ -316,7 +312,7 @@ fun LibraryScreen(vm: MainViewModel, bottomPadding: Dp) {
             TrackListPage(
                 vm, tab.label(), tab.icon(), list, s.trackDensity, pad,
                 sort = if (sortable) ListSort.TRACKS else ListSort.NONE,
-                sections = if (s.stickyHeaders) sections else null,
+                baseSections = if (s.stickyHeaders) sections else null,
                 headerTrailing = toRoot,
             )
         } else {
@@ -336,28 +332,6 @@ fun LibraryScreen(vm: MainViewModel, bottomPadding: Dp) {
 @Composable
 fun LibraryButton(onClick: () -> Unit) {
     PillButton(tr("Biblioteka"), onClick, icon = Icons.Rounded.NorthEast)
-}
-
-@Composable
-fun SearchField(vm: MainViewModel, modifier: Modifier) {
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    Row(
-        modifier.clip(Shapes.Pill).background(Flat.Block).padding(start = 14.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Rounded.Search, null, tint = Flat.Dim, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(8.dp))
-        Box(Modifier.weight(1f).padding(vertical = 10.dp)) {
-            if (vm.query.isEmpty()) Text(tr("Szukaj w bibliotece"), color = Flat.Faded, fontSize = 14.sp)
-            BasicTextField(
-                vm.query, { vm.query = it }, singleLine = true,
-                textStyle = TextStyle(color = Flat.Fg, fontSize = 14.sp), cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
-            )
-        }
-        RoundButton(Icons.Rounded.Close, tr("Zamknij"), { vm.closeSearch() }, background = Color.Transparent, size = 36.dp)
-    }
 }
 
 /** Nagłówek listy: niewielka ikona, tytuł i licznik – bez zajmowania pół ekranu. */
@@ -469,22 +443,36 @@ private fun CategoryRow(icon: ImageVector, label: String, count: Int?, highlight
 /**
  * Strona listy utworów: nagłówek kategorii, rząd akcji (mieszaj, odtwórz, wybierz, opcje),
  * lista o zmiennej gęstości (szczypanie) z przyklejonymi nagłówkami sekcji i tryb zaznaczania.
+ * Podczas wyszukiwania pokazuje wyniki z tej listy albo ze wszystkich list – zależnie od wybranego zakresu.
  */
 @Composable
 fun TrackListPage(
     vm: MainViewModel,
     title: String,
     icon: ImageVector,
-    list: List<Track>,
+    base: List<Track>,
     density: Int,
     pad: PaddingValues,
     onPlay: ((Int) -> Unit)? = null,
-    currentIndex: Int? = null,
+    baseCurrentIndex: Int? = null,
     sort: ListSort = ListSort.NONE,
-    sections: ((Track) -> String)? = null,
+    baseSections: ((Track) -> String)? = null,
     headerTrailing: @Composable () -> Unit = {},
 ) {
     val ps by vm.player.state.collectAsState()
+    val s by vm.settings.collectAsState()
+    val all by vm.tracks.collectAsState()
+    val searching = vm.searchOpen && Search.words(vm.query).isNotEmpty()
+    val everywhere = searching && s.searchAll
+    // Każdy utwór z playlist, miksów i kategorii jest w bibliotece, więc przeszukanie jej obejmuje wszystkie listy.
+    val found = remember(if (everywhere) all else base, searching, vm.query) { if (searching) Search.tracks(if (everywhere) all else base, vm.query) else emptyList() }
+    val searchScope = rememberSearchScope(vm, vm.searchOpen && s.searchAll)
+    val matchedLists = remember(everywhere, searchScope, vm.query) { if (everywhere) Search.lists(searchScope.lists, vm.query).take(40) else emptyList() }
+    val list = if (everywhere) found else base
+    val currentIndex = baseCurrentIndex.takeIf { !everywhere }
+    val sections = baseSections.takeIf { !everywhere }
+    /** To, co widać: wyniki wyszukiwania albo cała lista. */
+    val visible = if (searching) found else base
     var selecting by remember { mutableStateOf(false) }
     val selected = remember { mutableStateListOf<Long>() }
     var menuFor by remember { mutableStateOf<Pair<Int, Track>?>(null) }
@@ -492,12 +480,18 @@ fun TrackListPage(
     var jump by remember { mutableStateOf(false) }
     addTo?.let { AddToPlaylistDialog(vm, it) { addTo = null; selecting = false; selected.clear() } }
     val curDensity by rememberUpdatedState(density)
-    val chosen = { list.filter { it.id in selected } }
+    val chosen = { visible.filter { it.id in selected } }
+    // Zaznaczenie dotyczy tego, co było na ekranie – nowe zapytanie zaczyna od zera.
+    LaunchedEffect(vm.query, s.searchAll, vm.searchOpen) { selected.clear() }
     val scope = rememberCoroutineScope()
 
     Column(Modifier.fillMaxSize()) {
-        CategoryHeader(title, icon, tracksSummary(list), headerTrailing)
-        LazyRow(contentPadding = PaddingValues(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        CategoryHeader(if (everywhere) tr("Wyniki wyszukiwania") else title, if (everywhere) Icons.Rounded.Search else icon, tracksSummary(visible), headerTrailing)
+        // Pole nad akcjami: stoi w miejscu także wtedy, gdy przy braku wyników akcje znikają.
+        if (vm.searchOpen) SearchField(vm, Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 6.dp))
+        if (searching && !selecting) {
+            if (found.isNotEmpty()) SearchActions(vm, found) { selecting = true }
+        } else LazyRow(contentPadding = PaddingValues(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             if (!selecting) {
                 item { PillButton(tr("Wymieszaj"), { vm.player.play(list, shuffle = true) }, icon = Icons.Rounded.Shuffle, compact = true) }
                 item { PillButton(tr("Odtwórz"), { vm.player.play(list) }, icon = Icons.Rounded.PlayArrow, compact = true) }
@@ -505,7 +499,7 @@ fun TrackListPage(
                 item { ListOptions(vm, sort, ListView.DENSITY) }
             } else {
                 item { PillButton(tr("{0} zaznaczone", selected.size), { selecting = false; selected.clear() }, icon = Icons.Rounded.Close, active = true, compact = true) }
-                item { PillButton(null, { if (selected.size == list.size) selected.clear() else { selected.clear(); selected.addAll(list.map { it.id }) } }, icon = Icons.Rounded.SelectAll, label = tr("Zaznacz wszystko"), compact = true) }
+                item { PillButton(null, { val ids = visible.map { it.id }.distinct(); if (selected.size == ids.size) selected.clear() else { selected.clear(); selected.addAll(ids) } }, icon = Icons.Rounded.SelectAll, label = tr("Zaznacz wszystko"), compact = true) }
                 item { PillButton(null, { vm.player.play(chosen()); selecting = false; selected.clear() }, icon = Icons.Rounded.PlayArrow, label = tr("Odtwórz"), compact = true) }
                 item { PillButton(null, { vm.player.playNext(chosen()); vm.message(tr("Zagra jako następny")); selecting = false; selected.clear() }, icon = Icons.Rounded.SkipNext, label = tr("Odtwórz następny"), compact = true) }
                 item { PillButton(null, { vm.player.enqueue(chosen()); vm.message(tr("Dodano do kolejki")); selecting = false; selected.clear() }, icon = Icons.AutoMirrored.Rounded.QueueMusic, label = tr("Dodaj do kolejki"), compact = true) }
@@ -514,11 +508,10 @@ fun TrackListPage(
                 item { PillButton(null, { vm.deleteRequest = chosen(); selecting = false; selected.clear() }, icon = Icons.Rounded.Delete, label = tr("Usuń z urządzenia"), compact = true) }
             }
         }
-        // Wyszukiwanie filtruje tę samą listę w miejscu – odtwarzanie dalej idzie po pełnej liście.
-        if (vm.searchOpen) SearchField(vm, Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 6.dp))
         Gap(4.dp)
-        val keep = remember(list, vm.query) { if (vm.query.isBlank()) null else LibraryOps.search(list, vm.query).mapTo(HashSet()) { it.id } }
-        if (list.isEmpty() || keep?.isEmpty() == true) { Empty(if (keep != null) tr("Brak wyników") else tr("Brak utworów")); return@Column }
+        // Szukanie na tej liście filtruje ją w miejscu, z zachowaniem sekcji i kolejności.
+        val keep = remember(found, searching, everywhere) { if (searching && !everywhere) found.mapTo(HashSet()) { it.id } else null }
+        if (visible.isEmpty() && matchedLists.isEmpty()) { Empty(if (searching) tr("Brak wyników") else tr("Brak utworów")); return@Column }
 
         val step: (Int) -> Unit = { d ->
             val n = (curDensity + d).coerceIn(0, DENSITY_MAX)
@@ -527,13 +520,13 @@ fun TrackListPage(
         val onTap: (Int, Track) -> Unit = { i, t ->
             when {
                 selecting -> if (t.id in selected) selected.remove(t.id) else selected.add(t.id)
-                onPlay != null -> onPlay(i)
+                onPlay != null && !everywhere -> onPlay(i)
                 // Wynik wyszukiwania nie podmienia listy odtwarzania: skok do utworu w bieżącej kolejce,
                 // a gdy go w niej nie ma – granie ze wszystkich utworów.
-                keep != null -> {
+                searching -> {
                     val qi = ps.queue.indexOf(t.id)
                     if (qi >= 0) vm.player.skipTo(qi)
-                    else { val all = vm.tracks.value; vm.player.play(all, all.indexOfFirst { it.id == t.id }.coerceAtLeast(0)) }
+                    else { vm.player.play(all, all.indexOfFirst { it.id == t.id }.coerceAtLeast(0)) }
                 }
                 else -> vm.player.play(list, i)
             }
@@ -546,6 +539,7 @@ fun TrackListPage(
 
         if (density >= 4) {
             val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+            LaunchedEffect(vm.query, everywhere) { if (searching) gridState.scrollToItem(0) }
             if (jump) SectionJump(headers, { r -> jump = false; scope.launch { gridState.animateScrollToItem(r) } }, { jump = false })
             LazyVerticalGrid(
                 GridCells.Fixed(if (density == 4) 3 else 2),
@@ -553,6 +547,7 @@ fun TrackListPage(
                 state = gridState,
                 contentPadding = PaddingValues(start = 6.dp, end = 6.dp, bottom = pad.calculateBottomPadding()),
             ) {
+                if (matchedLists.isNotEmpty()) item(key = "lists", span = { GridItemSpan(maxLineSpan) }) { MatchedLists(vm, matchedLists) }
                 rows.forEachIndexed { r, row ->
                     when (row) {
                         is LRow.Header -> item(key = "h_$r", span = { GridItemSpan(maxLineSpan) }) { StickyLabel(row.label, row.count) { jump = true } }
@@ -582,9 +577,11 @@ fun TrackListPage(
             val listState = rememberLazyListState()
             if (jump) SectionJump(headers, { r -> jump = false; scope.launch { listState.animateScrollToItem(r) } }, { jump = false })
             LaunchedEffect(currentIndex != null) {
-                if (currentIndex != null && currentIndex > 2) listState.scrollToItem(currentIndex - 2)
+                if (!searching && currentIndex != null && currentIndex > 2) listState.scrollToItem(currentIndex - 2)
             }
+            LaunchedEffect(vm.query, everywhere) { if (searching) listState.scrollToItem(0) }
             LazyColumn(Modifier.fillMaxSize().pinchSteps(step), state = listState, contentPadding = pad) {
+                if (matchedLists.isNotEmpty()) item(key = "lists") { MatchedLists(vm, matchedLists) }
                 rows.forEachIndexed { r, row ->
                     when (row) {
                         is LRow.Header -> stickyHeader(key = "h_$r") { StickyLabel(row.label, row.count) { jump = true } }
@@ -594,7 +591,7 @@ fun TrackListPage(
                             item(key = "${t.id}_$i") {
                                 Box(Modifier.animateItem()) {
                                     val isCurrent = if (currentIndex != null) i == currentIndex else ps.trackId == t.id
-                                    DenseRow(t, density, isCurrent, ps.isPlaying, selecting, t.id in selected, { onTap(i, t) }, { onLong(i, t) })
+                                    DenseRow(t, density, isCurrent, ps.isPlaying, selecting, t.id in selected, { onTap(i, t) }, { onLong(i, t) }, if (everywhere) searchScope.note(t.id) else null)
                                     if (menuFor?.first == i) TrackMenu(vm, t, { menuFor = null })
                                 }
                             }
@@ -617,7 +614,7 @@ private fun SelectMark(on: Boolean, modifier: Modifier = Modifier) {
 
 /** Wiersz utworu w jednej z czterech gęstości (jak w klasycznych odtwarzaczach). */
 @Composable
-private fun DenseRow(t: Track, density: Int, current: Boolean, playing: Boolean, selecting: Boolean, selected: Boolean, onClick: () -> Unit, onLong: () -> Unit) {
+private fun DenseRow(t: Track, density: Int, current: Boolean, playing: Boolean, selecting: Boolean, selected: Boolean, onClick: () -> Unit, onLong: () -> Unit, note: String? = null) {
     val accent = MaterialTheme.colorScheme.primary
     val titleColor = if (current) accent else Flat.Fg
     val meta = "${formatTime(t.durationMs)} · ${t.format.lowercase()}"
@@ -650,6 +647,7 @@ private fun DenseRow(t: Track, density: Int, current: Boolean, playing: Boolean,
             Text(t.title, color = titleColor, fontSize = if (density >= 2) 15.sp else 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, lineHeight = 18.sp)
             Text(if (density == 1) t.artist else "${t.artist} · ${t.album}", color = Flat.Fg.copy(alpha = 0.78f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
             if (density >= 2) Text(meta, color = Flat.Faded, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 2.dp))
+            if (note != null) Text(note, color = MaterialTheme.colorScheme.primary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, lineHeight = 13.sp)
         }
         if (density == 1) Text(formatTime(t.durationMs), color = Flat.Faded, fontSize = 11.sp)
     }
@@ -743,7 +741,7 @@ fun QueuePage(vm: MainViewModel, bottomPadding: Dp) {
     val s by vm.settings.collectAsState()
     val byId = remember(all) { all.associateBy { it.id } }
     val order = ps.order.ifEmpty { ps.queue.indices.toList() }
-    val pairs = remember(order, ps.queue, byId) { order.mapNotNull { qi -> ps.queue.getOrNull(qi)?.let { byId[it] }?.let { qi to it } } }
+    val pairs = remember(order, ps.queue, byId) { order.mapNotNull { qi -> ps.queue.getOrNull(qi)?.let { byId[it] ?: Graph.library.get(it) }?.let { qi to it } } }
     val list = pairs.map { it.second }
     val current = pairs.indexOfFirst { it.first == ps.index }.takeIf { it >= 0 }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -751,7 +749,7 @@ fun QueuePage(vm: MainViewModel, bottomPadding: Dp) {
             vm, tr("Bieżąca lista odtwarzania"), Icons.AutoMirrored.Rounded.QueueMusic, list, s.trackDensity,
             PaddingValues(bottom = bottomPadding + 12.dp),
             onPlay = { i -> pairs.getOrNull(i)?.let { vm.player.skipTo(it.first) } },
-            currentIndex = current,
+            baseCurrentIndex = current,
             headerTrailing = {
                 if (ps.shuffle) { RoundButton(Icons.Rounded.Shuffle, tr("Losowo"), { vm.player.toggleShuffle() }, active = true, size = 38.dp, iconSize = 18.dp); Spacer(Modifier.width(6.dp)) }
                 LibraryButton { vm.goTab(Route.Library); vm.libraryRoot = true }

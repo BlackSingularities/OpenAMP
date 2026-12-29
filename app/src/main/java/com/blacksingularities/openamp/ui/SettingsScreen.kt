@@ -1,5 +1,10 @@
 package com.blacksingularities.openamp.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.CompareArrows
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
@@ -315,6 +320,10 @@ private fun PlayerSection(vm: MainViewModel) {
 private fun SoundSection(vm: MainViewModel) {
     val s by vm.settings.collectAsState()
     SetCard(tr("Odtwarzanie")) {
+        SetSlider(
+            Icons.Rounded.CompareArrows, tr("Przenikanie utworów"), if (s.crossfadeSec == 0) tr("Wył.") else tr("{0} s", s.crossfadeSec), s.crossfadeSec.toFloat(), 0f..12f, 11,
+            subtitle = tr("Koniec utworu nakłada się na początek następnego; kolejne utwory jednego albumu grają bez nakładania"),
+        ) { v -> vm.updateSettings { it.copy(crossfadeSec = v.roundToInt()) } }
         SetSlider(Icons.Rounded.Percent, tr("Licz odtworzenie po"), tr("{0}% utworu", s.countPlayPercent), s.countPlayPercent.toFloat(), 10f..100f, 8) { v ->
             vm.updateSettings { it.copy(countPlayPercent = (v / 10).roundToInt() * 10) }
         }
@@ -399,6 +408,14 @@ private fun LibrarySection(vm: MainViewModel) {
                 Tile(Icons.Rounded.VisibilityOff, tr("Ukryj „nie lubię”"), tr("Ukryj utwory oznaczone „nie lubię”"), s.hideDisliked) { v -> vm.updateSettings { it.copy(hideDisliked = v) } },
             ),
         )
+    }
+    val saveBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { if (it != null) vm.exportBackup(it) }
+    val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) vm.restoreBackup(it) }
+    SetCard(tr("Kopia zapasowa")) {
+        SetAction(Icons.Rounded.FileUpload, tr("Zapisz kopię do pliku"), tr("Playlisty, ulubione i statystyki – bez plików muzycznych i kluczy")) {
+            saveBackup.launch("OpenAMP-" + java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date()) + ".json")
+        }
+        SetAction(Icons.Rounded.FileDownload, tr("Przywróć z pliku"), tr("Dołącza kopię do obecnych danych – nic nie znika")) { openBackup.launch(arrayOf("*/*")) }
     }
     SetCard(tr("Dane")) {
         SetAction(Icons.Rounded.Refresh, tr("Odśwież bibliotekę"), tr("Usunięte pliki znikają też z playlist i miksów")) { vm.rescan() }

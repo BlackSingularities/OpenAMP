@@ -33,7 +33,6 @@ data class AppSettings(
     /** Liczba słupków wizualizacji na okładce. */
     val visBars: Int = 32,
     val seekStyle: SeekStyle = SeekStyle.WAVEFORM,
-    val blurBackground: Boolean = true,
     val smartEq: Boolean = false,
     val ambient: Boolean = true,
     val showLikes: Boolean = true,
@@ -53,7 +52,6 @@ data class AppSettings(
     val keepScreenOn: Boolean = false,
     val lyricsCenter: Boolean = false,
     val coverGestures: Boolean = true,
-    val accentFromArtStrength: Boolean = true,
     val lyricsSize: Int = 22,
     val lyricsOnline: Boolean = true,
     val lyricsByDefault: Boolean = false,
@@ -66,6 +64,8 @@ data class AppSettings(
     val pauseOnDisconnect: Boolean = true,
     val rememberQueue: Boolean = true,
     val fade: Boolean = true,
+    /** Nakładanie końca utworu na początek następnego (sekundy); 0 – wyłączone. */
+    val crossfadeSec: Int = 0,
     val countPlayPercent: Int = 50,
     val minDurationSec: Int = 30,
     val excludedFolders: String = "",
@@ -112,6 +112,8 @@ data class AppSettings(
     val autoHideBar: Boolean = true,
     /** Nagłówki sekcji (litery, lata…) przyklejone u góry list. */
     val stickyHeaders: Boolean = true,
+    /** Zakres wyszukiwania: wszystkie listy naraz albo tylko otwarta lista. */
+    val searchAll: Boolean = true,
     /** Widok miksów: siatka kart albo lista. */
     val homeView: ViewMode = ViewMode.GRID,
     /** Tytuł i wykonawca na ekranie odtwarzania: wyśrodkowane i rozmiar tytułu w sp. */
@@ -119,16 +121,23 @@ data class AppSettings(
     val titleSize: Int = 20,
     // AI
     val aiPrompt: Boolean = true,
-    val aiModel: String = "claude-opus-5-5",
 )
 
 /** Ustawienia w SharedPreferences, wystawione jako StateFlow. */
 class SettingsStore(context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("openamp_settings", Context.MODE_PRIVATE)
+    /** Token konta – osobny plik wykluczony z kopii zapasowej systemu. */
+    private val secrets: SharedPreferences = context.getSharedPreferences("openamp_secrets", Context.MODE_PRIVATE)
     private val _state = MutableStateFlow(load())
     val state: StateFlow<AppSettings> = _state.asStateFlow()
     val value: AppSettings get() = _state.value
 
+    init {
+        // Token ze starszych wersji leżał w zwykłych ustawieniach.
+        if (prefs.contains("listenBrainzToken")) save(_state.value)
+    }
+
+    @Synchronized
     fun update(block: (AppSettings) -> AppSettings) {
         val next = block(_state.value)
         if (next == _state.value) return
@@ -150,7 +159,6 @@ class SettingsStore(context: Context) {
                 visualizer = enum("visualizer", d.visualizer),
                 visBars = getInt("visBars", d.visBars),
                 seekStyle = enum("seekStyle", d.seekStyle),
-                blurBackground = getBoolean("blurBackground", d.blurBackground),
                 smartEq = getBoolean("smartEq", d.smartEq),
                 ambient = getBoolean("ambient", d.ambient),
                 showLikes = getBoolean("showLikes", d.showLikes),
@@ -167,18 +175,18 @@ class SettingsStore(context: Context) {
                 keepScreenOn = getBoolean("keepScreenOn", d.keepScreenOn),
                 lyricsCenter = getBoolean("lyricsCenter", d.lyricsCenter),
                 coverGestures = getBoolean("coverGestures", d.coverGestures),
-                accentFromArtStrength = getBoolean("accentFromArtStrength", d.accentFromArtStrength),
                 lyricsSize = getInt("lyricsSize", d.lyricsSize),
                 lyricsOnline = getBoolean("lyricsOnline", d.lyricsOnline),
                 lyricsByDefault = getBoolean("lyricsByDefault", d.lyricsByDefault),
                 scrobble = getBoolean("scrobble", d.scrobble),
-                listenBrainzToken = getString("listenBrainzToken", d.listenBrainzToken) ?: "",
+                listenBrainzToken = secrets.getString("listenBrainzToken", null) ?: getString("listenBrainzToken", null) ?: "",
                 listenBrainzUser = getString("listenBrainzUser", d.listenBrainzUser) ?: "",
                 skipSilence = getBoolean("skipSilence", d.skipSilence),
                 resumeOnHeadset = getBoolean("resumeOnHeadset", d.resumeOnHeadset),
                 pauseOnDisconnect = getBoolean("pauseOnDisconnect", d.pauseOnDisconnect),
                 rememberQueue = getBoolean("rememberQueue", d.rememberQueue),
                 fade = getBoolean("fade", d.fade),
+                crossfadeSec = getInt("crossfadeSec", d.crossfadeSec),
                 countPlayPercent = getInt("countPlayPercent", d.countPlayPercent),
                 minDurationSec = getInt("minDurationSec", d.minDurationSec),
                 excludedFolders = getString("excludedFolders", d.excludedFolders) ?: "",
@@ -217,16 +225,17 @@ class SettingsStore(context: Context) {
                 notifStyle = enum("notifStyle", d.notifStyle),
                 autoHideBar = getBoolean("autoHideBar", d.autoHideBar),
                 stickyHeaders = getBoolean("stickyHeaders", d.stickyHeaders),
+                searchAll = getBoolean("searchAll", d.searchAll),
                 homeView = enum("homeView", d.homeView),
                 titleCenter = getBoolean("titleCenter", d.titleCenter),
                 titleSize = getInt("titleSize", d.titleSize),
                 aiPrompt = getBoolean("aiPrompt", d.aiPrompt),
-                aiModel = getString("aiModel", d.aiModel) ?: d.aiModel,
             )
         }
     }
 
     private fun save(s: AppSettings) {
+        if (secrets.getString("listenBrainzToken", "") != s.listenBrainzToken) secrets.edit().putString("listenBrainzToken", s.listenBrainzToken).commit()
         prefs.edit()
             .putString("language", s.language.name)
             .putString("theme", s.theme.name)
@@ -235,7 +244,6 @@ class SettingsStore(context: Context) {
             .putString("visualizer", s.visualizer.name)
             .putInt("visBars", s.visBars)
             .putString("seekStyle", s.seekStyle.name)
-            .putBoolean("blurBackground", s.blurBackground)
             .putBoolean("smartEq", s.smartEq)
             .putBoolean("ambient", s.ambient)
             .putBoolean("showLikes", s.showLikes)
@@ -252,12 +260,12 @@ class SettingsStore(context: Context) {
             .putBoolean("keepScreenOn", s.keepScreenOn)
             .putBoolean("lyricsCenter", s.lyricsCenter)
             .putBoolean("coverGestures", s.coverGestures)
-            .putBoolean("accentFromArtStrength", s.accentFromArtStrength)
             .putInt("lyricsSize", s.lyricsSize)
             .putBoolean("lyricsOnline", s.lyricsOnline)
             .putBoolean("lyricsByDefault", s.lyricsByDefault)
             .putBoolean("scrobble", s.scrobble)
-            .putString("listenBrainzToken", s.listenBrainzToken)
+            .remove("listenBrainzToken")
+            .putInt("crossfadeSec", s.crossfadeSec)
             .putString("listenBrainzUser", s.listenBrainzUser)
             .putBoolean("skipSilence", s.skipSilence)
             .putBoolean("resumeOnHeadset", s.resumeOnHeadset)
@@ -302,11 +310,11 @@ class SettingsStore(context: Context) {
             .putString("notifStyle", s.notifStyle.name)
             .putBoolean("autoHideBar", s.autoHideBar)
             .putBoolean("stickyHeaders", s.stickyHeaders)
+            .putBoolean("searchAll", s.searchAll)
             .putString("homeView", s.homeView.name)
             .putBoolean("titleCenter", s.titleCenter)
             .putInt("titleSize", s.titleSize)
             .putBoolean("aiPrompt", s.aiPrompt)
-            .putString("aiModel", s.aiModel)
             .apply()
     }
 }

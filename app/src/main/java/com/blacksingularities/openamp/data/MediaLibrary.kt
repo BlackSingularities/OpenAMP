@@ -26,19 +26,24 @@ class MediaLibrary(private val context: Context) {
     @Volatile
     private var byId: Map<Long, Track> = emptyMap()
 
-    /** Identyfikatory wszystkich plików na urządzeniu z ostatniego udanego skanu (przed filtrem). */
+    /** Wszystkie pliki audio na urządzeniu z ostatniego udanego skanu (przed filtrem). */
     @Volatile
-    var deviceIds: Set<Long>? = null
+    var device: Map<Long, TrackRef>? = null
         private set
 
-    fun get(id: Long): Track? = byId[id]
+    /** Pliki otwarte z innych aplikacji, spoza biblioteki – mają ujemne identyfikatory. */
+    private val external = java.util.concurrent.ConcurrentHashMap<Long, Track>()
+
+    fun get(id: Long): Track? = byId[id] ?: external[id]
+
+    fun addExternal(t: Track) { external[t.id] = t }
 
     suspend fun scan(minDurationSec: Int, excluded: String, hiddenFormats: String = "") = withContext(Dispatchers.IO) {
         _scanning.value = true
         try {
             val everything = query(minDurationSec, emptyList())
             // Krótkie pliki też istnieją – do sprawdzania usuniętych liczy się wszystko, co jest w MediaStore.
-            deviceIds = allIds()
+            device = allFiles()
             _allFolders.value = everything.groupingBy { it.folder }.eachCount().toList().sortedBy { it.first.lowercase() }
             _allFormats.value = everything.groupingBy { it.format.lowercase() }.eachCount().toList().sortedByDescending { it.second }
             val ex = excluded.split(',').map { it.trim() }.filter { it.isNotEmpty() }
@@ -53,10 +58,10 @@ class MediaLibrary(private val context: Context) {
         }
     }
 
-    private fun allIds(): Set<Long> {
-        val out = HashSet<Long>()
-        context.contentResolver.query(M.EXTERNAL_CONTENT_URI, arrayOf(M._ID), null, null, null)?.use { c ->
-            while (c.moveToNext()) out += c.getLong(0)
+    private fun allFiles(): Map<Long, TrackRef> {
+        val out = HashMap<Long, TrackRef>()
+        context.contentResolver.query(M.EXTERNAL_CONTENT_URI, arrayOf(M._ID, M.DATA, M.SIZE), null, null, null)?.use { c ->
+            while (c.moveToNext()) out[c.getLong(0)] = TrackRef(c.getString(1) ?: "", c.getLong(2))
         }
         return out
     }
@@ -178,14 +183,5 @@ object LibraryOps {
             .sortedByDescending { data.stats[it.id]?.lastPlayed ?: 0 }.take(100)
         SmartList.RECENTLY_ADDED -> list.sortedByDescending { it.dateAdded }.take(100)
         SmartList.NEVER_PLAYED -> list.filter { data.stats[it.id] == null }
-    }
-
-    fun search(list: List<Track>, q: String): List<Track> {
-        val words = q.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (words.isEmpty()) return list
-        return list.filter { t ->
-            val hay = "${t.title} ${t.artist} ${t.album} ${t.genre} ${t.albumArtist}".lowercase()
-            words.all { hay.contains(it) }
-        }
     }
 }

@@ -75,7 +75,8 @@ class PlayerConnection(private val context: Context) {
             if (released) { c.release(); return@launch }
             controller = c
             c.addListener(object : Player.Listener {
-                override fun onEvents(player: Player, events: Player.Events) = refresh()
+                override fun onEvents(player: Player, events: Player.Events) =
+                    refresh(queueChanged = events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED))
             })
             refresh()
             while (isActive && controller === c) {
@@ -107,15 +108,17 @@ class PlayerConnection(private val context: Context) {
         controller = null
     }
 
-    private fun refresh() {
+    /** Lista i kolejność grania są przepisywane tylko po ich zmianie – przy długiej kolejce to większość pracy. */
+    private fun refresh(queueChanged: Boolean = true) {
         val c = controller ?: return
+        val old = _state.value
         _state.value = PlayerUiState(
             connected = true,
             trackId = c.currentMediaItem?.mediaId?.toLongOrNull(),
             isPlaying = c.isPlaying || (c.playWhenReady && c.playbackState == Player.STATE_BUFFERING),
             buffering = c.playbackState == Player.STATE_BUFFERING,
             durationMs = c.duration.coerceAtLeast(0),
-            queue = List(c.mediaItemCount) { c.getMediaItemAt(it).mediaId.toLongOrNull() ?: -1 },
+            queue = if (!queueChanged) old.queue else List(c.mediaItemCount) { c.getMediaItemAt(it).mediaId.toLongOrNull() ?: -1 },
             index = c.currentMediaItemIndex,
             shuffle = c.shuffleModeEnabled,
             repeat = when (c.repeatMode) {
@@ -125,7 +128,7 @@ class PlayerConnection(private val context: Context) {
             },
             speed = c.playbackParameters.speed,
             pitch = c.playbackParameters.pitch,
-            order = playOrder(c),
+            order = if (!queueChanged) old.order else playOrder(c),
             nextId = c.nextMediaItemIndex.takeIf { it >= 0 }?.let { c.getMediaItemAt(it).mediaId.toLongOrNull() },
             prevId = c.previousMediaItemIndex.takeIf { it >= 0 }?.let { c.getMediaItemAt(it).mediaId.toLongOrNull() },
         )
@@ -220,7 +223,27 @@ class PlayerConnection(private val context: Context) {
 
     fun removeAt(index: Int) = controller?.removeMediaItem(index) ?: Unit
     fun move(from: Int, to: Int) = controller?.moveMediaItem(from, to) ?: Unit
-    fun clearQueue() = controller?.clearMediaItems() ?: Unit
+    /** Czyści kolejkę; zwraca funkcję, która ją przywraca razem z miejscem odtwarzania. */
+    fun clearQueue(): (() -> Unit)? {
+        val c = controller ?: return null
+        if (c.mediaItemCount == 0) return null
+        val tracks = _state.value.queue
+        val index = c.currentMediaItemIndex
+        val pos = c.currentPosition
+        val playing = c.playWhenReady
+        c.clearMediaItems()
+        return {
+            controller?.let { now ->
+                val found = tracks.withIndex().mapNotNull { (i, id) -> Graph.library.get(id)?.let { i to it } }
+                val at = found.indexOfFirst { it.first >= index }.coerceAtLeast(0)
+                if (found.isNotEmpty()) {
+                    now.setMediaItems(items(found.map { it.second }), at, if (found[at].first == index) pos else 0)
+                    now.prepare()
+                    if (playing) now.play()
+                }
+            }
+        }
+    }
 
     fun toggleShuffle() {
         val c = controller ?: return

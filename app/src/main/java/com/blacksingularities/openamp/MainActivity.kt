@@ -9,12 +9,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.lifecycle.lifecycleScope
+import com.blacksingularities.openamp.data.ExternalFile
+import com.blacksingularities.openamp.i18n.tr
 import com.blacksingularities.openamp.ui.AppRoot
 import com.blacksingularities.openamp.ui.MainViewModel
 import com.blacksingularities.openamp.ui.Route
 import com.blacksingularities.openamp.update.UpdateManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
@@ -58,22 +62,25 @@ class MainActivity : ComponentActivity() {
             vm.updateDialog = true
             vm.checkUpdate()
         }
-        // Otwarcie pliku audio z innej aplikacji: jeśli jest w bibliotece – odtwarzamy go z niej.
+        // Otwarcie pliku audio z innej aplikacji: z biblioteki, a gdy go w niej nie ma – wprost z podanego adresu.
         if (intent.action == Intent.ACTION_VIEW && intent.data != null) {
             val uri = intent.data!!
             lifecycleScope.launch {
                 Graph.ensureScanned()
                 vm.player.state.first { it.connected }
-                val id = uri.lastPathSegment?.toLongOrNull()
-                val all = Graph.library.tracks.value
-                val track = id?.let { Graph.library.get(it) }
-                    ?: all.firstOrNull { uri.path?.endsWith(it.path.substringAfterLast('/')) == true }
-                if (track != null) {
+                val track = withContext(Dispatchers.IO) { ExternalFile.resolve(this@MainActivity, Graph.library, uri) }
+                if (track == null) vm.message(tr("Nie udało się otworzyć pliku: {0}", uri.lastPathSegment?.substringAfterLast('/') ?: ""))
+                else {
                     vm.player.play(listOf(track))
                     vm.nowPlayingOpen = true
                 }
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        Graph.userData.flush()
     }
 
     companion object {

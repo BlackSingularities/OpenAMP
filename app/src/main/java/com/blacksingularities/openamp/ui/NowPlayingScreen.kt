@@ -113,17 +113,19 @@ fun QueueSheet(vm: MainViewModel) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(tr("Kolejka"), style = MaterialTheme.typography.titleLarge)
-                val remaining = ps.queue.drop(ps.index + 1).sumOf { byId[it]?.durationMs ?: 0L }
+                val remaining = ps.queue.drop(ps.index + 1).sumOf { (byId[it] ?: Graph.library.get(it))?.durationMs ?: 0L }
                 Text("${ps.index + 1} / ${ps.queue.size} • ${formatTime(remaining)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            IconButton(onClick = { vm.player.clearQueue(); vm.queueOpen = false }) { Icon(Icons.Rounded.DeleteSweep, tr("Wyczyść kolejkę")) }
+            IconButton(onClick = { vm.queueOpen = false; vm.clearQueue() }) { Icon(Icons.Rounded.DeleteSweep, tr("Wyczyść kolejkę")) }
         }
+        val reorder = rememberReorder(list, ps.queue)
+        val move: (Int, Int) -> Unit = { from, to -> vm.player.move(from, to) }
         LazyColumn(state = list, modifier = Modifier.fillMaxWidth().height(520.dp)) {
-            itemsIndexed(ps.queue) { i, id ->
-                val t = byId[id] ?: return@itemsIndexed
+            itemsIndexed(reorder.order, key = { _, i -> i }) { _, i ->
+                val t = ps.queue.getOrNull(i)?.let { byId[it] ?: Graph.library.get(it) } ?: return@itemsIndexed
                 val current = i == ps.index
                 Row(
-                    Modifier.fillMaxWidth()
+                    Modifier.reorderItem(reorder, i).fillMaxWidth()
                         .clickable { vm.player.skipTo(i) }
                         .background(if (current) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
                         .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
@@ -140,9 +142,8 @@ fun QueueSheet(vm: MainViewModel) {
                         Text(t.title, style = MaterialTheme.typography.bodyLarge, color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(t.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    IconButton(onClick = { if (i > 0) vm.player.move(i, i - 1) }, enabled = i > 0) { Icon(Icons.Rounded.KeyboardArrowUp, null) }
-                    IconButton(onClick = { if (i < ps.queue.size - 1) vm.player.move(i, i + 1) }, enabled = i < ps.queue.size - 1) { Icon(Icons.Rounded.KeyboardArrowDown, null) }
                     IconButton(onClick = { vm.player.removeAt(i) }) { Icon(Icons.Rounded.Close, tr("Usuń z kolejki")) }
+                    DragHandle(reorder, i, move)
                 }
             }
         }

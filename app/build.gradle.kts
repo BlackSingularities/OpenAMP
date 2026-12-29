@@ -114,4 +114,6 @@ dependencies {
     implementation("com.anthropic:anthropic-java:2.34.0")
 
     testImplementation("junit:junit:4.13.2")
+    // W testach na komputerze org.json z Androida to tylko atrapa.
+    testImplementation("org.json:json:20240303")
 }

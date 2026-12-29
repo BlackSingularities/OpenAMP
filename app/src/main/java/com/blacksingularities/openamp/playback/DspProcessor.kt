@@ -14,6 +14,9 @@ import kotlin.math.pow
 import kotlin.math.roundToLong
 import kotlin.math.tanh
 
+/** Znaczniki ReplayGain ustalone na stałe – dla drugiego toru przy przenikaniu, niezależnego od bieżącego utworu. */
+class FixedGain(val track: Float?, val album: Float?)
+
 /**
  * Tor dźwięku OpenAMP w ExoPlayerze. Całe przetwarzanie w podwójnej precyzji:
  * - korektor i półki jako łańcuch filtrów dwukwadratowych; zmiana ustawień przenika się ze starym
@@ -28,7 +31,7 @@ import kotlin.math.tanh
  * Na granicy utworów (koniec strumienia, potem flush) stan filtrów, limitera i linii opóźniającej zostaje –
  * odtwarzanie bez przerw jest ciągłe, a ReplayGain nowego utworu zaczyna działać dokładnie od jego pierwszej próbki.
  */
-class DspProcessor(private val floatOutput: Boolean = false) : BaseAudioProcessor() {
+class DspProcessor(private val floatOutput: Boolean = false, private val fixedGain: FixedGain? = null) : BaseAudioProcessor() {
     private var channels = 2
     private var rate = 44100
     private var encoding = C.ENCODING_PCM_16BIT
@@ -125,7 +128,7 @@ class DspProcessor(private val floatOutput: Boolean = false) : BaseAudioProcesso
         boundary = false
         formatChanged = false
         // ReplayGain nowego utworu – przygotowany przy konfiguracji wyjścia, obowiązuje od tej chwili.
-        Dsp.commitReplayGain()
+        if (fixedGain == null) Dsp.commitReplayGain()
         if (continuous) {
             // Granica utworów bez przerwy: filtry, limiter i opóźnienie grają dalej, wzmocnienia przechodzą płynnie.
             refresh()
@@ -177,7 +180,7 @@ class DspProcessor(private val floatOutput: Boolean = false) : BaseAudioProcesso
             chain = next
         }
 
-        val rg = Dsp.replayGainDb(s)
+        val rg = if (fixedGain != null) Dsp.replayGainDb(s, fixedGain.track, fixedGain.album) else Dsp.replayGainDb(s)
         // Przedwzmacniacz i automatyczny zapas (ściszenie o największe podbicie krzywej).
         gainT = 10.0.pow(((if (on) Dsp.outputGainDb(s) else 0f) + rg) / 20.0)
         val bal = if (on) s.balance.toDouble() else 0.0

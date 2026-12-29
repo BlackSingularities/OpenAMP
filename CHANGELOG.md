@@ -1,5 +1,29 @@
 # Historia zmian
 
+## 2.8.0
+
+**Nowości**
+
+- Wyszukiwanie obejmuje całą bibliotekę i wszystkie playlisty naraz, a nie tylko bieżącą listę; jednym przyciskiem wszystkie wyniki stają się nową bieżącą listą odtwarzania.
+- Inteligentne playlisty z własnymi regułami (gatunek, wykonawca, rok, liczba odtworzeń i inne), sortowaniem i limitem.
+- Edycja znaczników w plikach MP3 i FLAC. Okładka i pozostałe znaczniki zostają bez zmian, a na czas zapisu powstaje kopia pliku.
+- Przenikanie utworów (0–12 s) w ustawieniach dźwięku. Kolejne utwory tego samego albumu przechodzą bez przenikania.
+- Android Auto: przeglądanie playlist, albumów i wykonawców oraz wyszukiwanie głosowe.
+- Import i eksport playlist M3U.
+- Kopia zapasowa playlist, ulubionych i statystyk do pliku oraz przywracanie z niej.
+- Zmiana kolejności utworów na playliście i w kolejce przez przeciąganie.
+- „Cofnij” po usunięciu playlisty i wyczyszczeniu kolejki.
+
+**Poprawki**
+
+- Przeniesione pliki zostają na playlistach i w ulubionych, a odłączona karta pamięci nie czyści już list.
+- Usuwanie z playlisty usuwa właściwy utwór także wtedy, gdy części plików brakuje.
+- Uszkodzony plik z playlistami nie oznacza utraty danych: aplikacja wczytuje poprzednią zapisaną wersję.
+- Pliki otwierane z innych aplikacji grają także wtedy, gdy nie ma ich w bibliotece.
+- Nowe i usunięte pliki pojawiają się w bibliotece bez ręcznego odświeżania.
+- Odsłuchy dla ListenBrainz z czasu bez internetu czekają i są wysyłane później.
+- Klucz AI i token ListenBrainz nie trafiają do kopii zapasowej systemu Android.
+
 ## 2.7.2
 
 - Obok „Postaw kawę” jest teraz także link PayPal do wsparcia rozwoju.

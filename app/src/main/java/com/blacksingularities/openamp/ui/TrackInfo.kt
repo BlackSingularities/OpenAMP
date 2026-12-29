@@ -151,7 +151,8 @@ fun TrackDetailsDialog(vm: MainViewModel, track: Track, onDismiss: () -> Unit) {
                     vm.message(tr("Skopiowano ścieżkę"))
                 }, icon = Icons.Rounded.ContentCopy, label = tr("Kopiuj ścieżkę"), compact = true)
                 PillButton(null, { shareTrack(context, track) }, icon = Icons.Rounded.Share, label = tr("Udostępnij"), compact = true)
-                PillButton(null, { onDismiss(); vm.deleteRequest = listOf(track) }, icon = Icons.Rounded.Delete, label = tr("Usuń z urządzenia"), compact = true)
+                if (track.canEditTags) PillButton(null, { onDismiss(); vm.tagEdit = track }, icon = Icons.Rounded.Edit, label = tr("Edytuj znaczniki"), compact = true)
+                if (track.id >= 0) PillButton(null, { onDismiss(); vm.deleteRequest = listOf(track) }, icon = Icons.Rounded.Delete, label = tr("Usuń z urządzenia"), compact = true)
                 Spacer(Modifier.weight(1f))
                 PillButton(tr("Zamknij"), onDismiss, active = true, compact = true)
             }

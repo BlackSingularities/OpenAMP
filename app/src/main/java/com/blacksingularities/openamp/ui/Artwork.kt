@@ -50,7 +50,7 @@ object ArtworkLoader {
 
     fun peek(track: Track, size: Int): Bitmap? = cache.get(key(track, size))
 
-    private fun key(track: Track, size: Int) = "${track.albumId}:${if (size > 400) "L" else "S"}:${if (size > 400) track.id else 0}"
+    private fun key(track: Track, size: Int) = "${track.albumId}:${if (size > 400) "L" else if (size > 200) "M" else "S"}:${if (size > 400) track.id else 0}"
 
     suspend fun load(context: Context, track: Track, size: Int): Bitmap? {
         val k = key(track, size)

@@ -421,11 +421,11 @@ object Dsp {
     }
 
     /** Wzmocnienie ReplayGain w dB dla ustawień [s] (0, gdy wyłączone albo utwór nie ma znaczników). */
-    fun replayGainDb(s: DspState): Float {
+    fun replayGainDb(s: DspState, track: Float? = rgTrack, album: Float? = rgAlbum): Float {
         val tag = when (s.replayGain) {
             ReplayGainMode.OFF -> return 0f
-            ReplayGainMode.TRACK -> rgTrack ?: rgAlbum
-            ReplayGainMode.ALBUM -> rgAlbum ?: rgTrack
+            ReplayGainMode.TRACK -> track ?: album
+            ReplayGainMode.ALBUM -> album ?: track
         } ?: return 0f
         return (tag + s.rgPreamp).coerceIn(-24f, 12f)
     }

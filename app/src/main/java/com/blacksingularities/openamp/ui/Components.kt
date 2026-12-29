@@ -1,5 +1,6 @@
 package com.blacksingularities.openamp.ui
 
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -119,6 +120,7 @@ fun TrackRow(
     leading: (@Composable () -> Unit)? = null,
     trailingInfo: String? = null,
     showArt: Boolean = true,
+    handle: (@Composable () -> Unit)? = null,
 ) {
     val accent = MaterialTheme.colorScheme.primary
     Row(
@@ -162,6 +164,7 @@ fun TrackRow(
             if (trailingInfo != null) Text(trailingInfo, fontSize = 10.sp, color = accent)
         }
         RoundButton(Icons.Rounded.MoreVert, tr("Więcej"), onMenu, background = Color.Transparent, tint = MaterialTheme.colorScheme.onSurfaceVariant, size = 36.dp, iconSize = 18.dp)
+        handle?.invoke()
     }
 }
 
@@ -234,21 +237,24 @@ fun TrackMenu(vm: MainViewModel, track: Track?, onDismiss: () -> Unit, extra: (@
         )
         CMenuItem(tr("Odtwórz następny"), Icons.Rounded.SkipNext) { vm.player.playNext(listOf(track)); vm.message(tr("Zagra jako następny")); onDismiss() }
         CMenuItem(tr("Dodaj do kolejki"), Icons.AutoMirrored.Rounded.QueueMusic) { vm.player.enqueue(listOf(track)); vm.message(tr("Dodano do kolejki")); onDismiss() }
-        CMenuItem(tr("Dodaj do playlisty"), Icons.AutoMirrored.Rounded.PlaylistAdd) { addTo = true }
+        // Plik otwarty spoza biblioteki nie ma trwałego identyfikatora – nie trafia na listy ani do ulubionych.
+        val inLibrary = track.id >= 0
+        if (inLibrary) CMenuItem(tr("Dodaj do playlisty"), Icons.AutoMirrored.Rounded.PlaylistAdd) { addTo = true }
         val fav = track.id in data.favorites
-        CMenuItem(if (fav) tr("Usuń z ulubionych") else tr("Dodaj do ulubionych"), if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder) { Graph.userData.toggleFavorite(track.id); onDismiss() }
-        CMenuDivider()
-        CMenuItem(tr("Przejdź do albumu"), Icons.Rounded.Album) {
+        if (inLibrary) CMenuItem(if (fav) tr("Usuń z ulubionych") else tr("Dodaj do ulubionych"), if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder) { Graph.userData.toggleFavorite(track.id); onDismiss() }
+        if (inLibrary) CMenuDivider()
+        if (inLibrary) CMenuItem(tr("Przejdź do albumu"), Icons.Rounded.Album) {
             vm.nowPlayingOpen = false; vm.open(Route.Detail(DetailKind.ALBUM, track.albumId.toString())); onDismiss()
         }
-        CMenuItem(tr("Przejdź do wykonawcy"), Icons.Rounded.Person) {
+        if (inLibrary) CMenuItem(tr("Przejdź do wykonawcy"), Icons.Rounded.Person) {
             vm.nowPlayingOpen = false; vm.open(Route.Detail(DetailKind.ARTIST, track.artist.lowercase())); onDismiss()
         }
         CMenuItem(tr("Udostępnij"), Icons.Rounded.Share) { shareTrack(context, track); onDismiss() }
         CMenuItem(tr("Właściwości pliku"), Icons.Rounded.Info) { details = true }
+        if (track.canEditTags) CMenuItem(tr("Edytuj znaczniki"), Icons.Rounded.Edit) { vm.tagEdit = track; onDismiss() }
         extra?.invoke(onDismiss)
-        CMenuDivider()
-        CMenuItem(tr("Usuń z urządzenia"), Icons.Rounded.Delete, danger = true) { vm.deleteRequest = listOf(track); onDismiss() }
+        if (inLibrary) CMenuDivider()
+        if (inLibrary) CMenuItem(tr("Usuń z urządzenia"), Icons.Rounded.Delete, danger = true) { vm.deleteRequest = listOf(track); onDismiss() }
     }
     if (addTo) AddToPlaylistDialog(vm, listOf(track)) { addTo = false; onDismiss() }
     if (details) TrackDetailsDialog(vm, track) { details = false; onDismiss() }

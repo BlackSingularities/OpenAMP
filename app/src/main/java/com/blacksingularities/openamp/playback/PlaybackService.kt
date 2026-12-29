@@ -31,10 +31,11 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.SessionError
 import com.blacksingularities.openamp.CrashLog
 import com.blacksingularities.openamp.Graph
 import com.blacksingularities.openamp.i18n.tr
@@ -45,6 +46,7 @@ import com.blacksingularities.openamp.data.RepeatMode
 import com.blacksingularities.openamp.data.Smart
 import com.blacksingularities.openamp.data.Track
 import com.blacksingularities.openamp.widget.WidgetHub
+import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -53,12 +55,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class PlaybackService : MediaSessionService() {
-    private var session: MediaSession? = null
+class PlaybackService : MediaLibraryService() {
+    private var session: MediaLibrarySession? = null
     private lateinit var player: ExoPlayer
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val spectrum = SpectrumProcessor()
@@ -74,19 +77,14 @@ class PlaybackService : MediaSessionService() {
 
     private val audioManager by lazy { getSystemService(AudioManager::class.java) }
     private var headsetCallback: AudioDeviceCallback? = null
+    private var profileCallback: AudioDeviceCallback? = null
 
     override fun onCreate() {
         super.onCreate()
         // Korektor, widmo, rozsądne pomijanie ciszy i tor hi-res (float) – zob. AudioOutput.kt.
         val renderers = OpenAmpRenderersFactory(this, spectrum)
         val s = Graph.settings.value
-        // Przewijanie także w plikach bez tablicy przewijania (MP3 z nagłówkiem Xing bez spisu, VBR bez nagłówka,
-        // AAC ADTS, AMR). Domyślnie ExoPlayer uznaje je za nieprzewijalne – pasek w aplikacji i w systemowym
-        // widżecie multimediów przestawał wtedy działać, choć utwór grał dalej.
-        val extractors = DefaultExtractorsFactory()
-            .setConstantBitrateSeekingEnabled(true)
-            .setConstantBitrateSeekingAlwaysEnabled(true)
-        player = ExoPlayer.Builder(this, renderers, DefaultMediaSourceFactory(this, extractors))
+        player = ExoPlayer.Builder(this, renderers, DefaultMediaSourceFactory(this, audioExtractors()))
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
                 true,
@@ -109,9 +107,8 @@ class PlaybackService : MediaSessionService() {
             this, 0, Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_PLAYER, true),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        session = MediaSession.Builder(this, FadingPlayer(player))
+        session = MediaLibrarySession.Builder(this, FadingPlayer(player), callback)
             .setSessionActivity(open)
-            .setCallback(callback)
             .setBitmapLoader(CacheBitmapLoader(ArtBitmapLoader(this)))
             .setMediaButtonPreferences(SessionCommands.buttons(player))
             .build()
@@ -121,6 +118,7 @@ class PlaybackService : MediaSessionService() {
         scope.launch { Dsp.state.collect { AudioFx.refresh() } }
         observeSettings()
         tickLoop()
+        crossfadeLoop()
         registerHeadset()
         scope.launch { restoreQueue() }
         // Przyciski powiadomienia zależą od ulubionych i od ustawień.
@@ -177,7 +175,47 @@ class PlaybackService : MediaSessionService() {
         getSystemService(android.app.NotificationManager::class.java)?.cancel(OpenAmpNotificationProvider.NOTIFICATION_ID)
     }
 
-    private val callback = object : MediaSession.Callback {
+    private val callback = object : MediaLibrarySession.Callback {
+        // ---------- Przeglądanie biblioteki (Android Auto) ----------
+
+        override fun onGetLibraryRoot(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, params: LibraryParams?): ListenableFuture<LibraryResult<MediaItem>> =
+            Futures.immediateFuture(LibraryResult.ofItem(BrowseTree.root(), params))
+
+        override fun onGetItem(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String): ListenableFuture<LibraryResult<MediaItem>> =
+            Graph.scope.future { BrowseTree.item(mediaId)?.let { LibraryResult.ofItem(it, null) } ?: LibraryResult.ofError(SessionError.ERROR_BAD_VALUE) }
+
+        override fun onGetChildren(
+            session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String, page: Int, pageSize: Int, params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
+            Graph.scope.future { BrowseTree.children(parentId, page, pageSize)?.let { LibraryResult.ofItemList(it, params) } ?: LibraryResult.ofError(SessionError.ERROR_BAD_VALUE) }
+
+        override fun onSearch(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, params: LibraryParams?): ListenableFuture<LibraryResult<Void>> {
+            scope.launch {
+                val n = withContext(Dispatchers.Default) { BrowseTree.search(query).size }
+                session.notifySearchResultChanged(browser, query, n, params)
+            }
+            return Futures.immediateFuture(LibraryResult.ofVoid())
+        }
+
+        override fun onGetSearchResult(
+            session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, page: Int, pageSize: Int, params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
+            Graph.scope.future { LibraryResult.ofItemList(if (page == 0) BrowseTree.search(query).take(pageSize) else emptyList(), params) }
+
+        /** Wybór utworu w samochodzie albo polecenie głosowe zamienia się w całą listę z miejscem startu. */
+        override fun onSetMediaItems(
+            mediaSession: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val only = mediaItems.singleOrNull()
+            if (only == null || (only.requestMetadata.searchQuery == null && only.mediaId.toLongOrNull() != null)) {
+                return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
+            }
+            return Graph.scope.future {
+                val (list, at) = BrowseTree.queueFor(only) ?: (emptyList<Track>() to 0)
+                MediaSession.MediaItemsWithStartPosition(list.map { it.toMediaItem() }, at, 0)
+            }
+        }
+
         override fun onAddMediaItems(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -186,7 +224,7 @@ class PlaybackService : MediaSessionService() {
             Futures.immediateFuture(mediaItems.map { resolve(it) }.toMutableList())
 
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
-            val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+            val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
             SessionCommands.all.forEach { commands.add(it) }
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(commands.build())
@@ -218,7 +256,7 @@ class PlaybackService : MediaSessionService() {
     /** Element kolejki przekazany przez kontroler ma tylko identyfikator – tu dostaje adres pliku. */
     private fun resolve(item: MediaItem): MediaItem {
         if (item.localConfiguration != null) return item
-        val id = item.mediaId.toLongOrNull()
+        val id = item.mediaId.substringAfterLast('|').toLongOrNull()
         val track = id?.let { Graph.library.get(it) }
         return if (track != null) track.toMediaItem() else item.buildUpon()
             .setUri(item.requestMetadata.mediaUri ?: id?.let { Uri.parse("content://media/external/audio/media/$it") })
@@ -236,6 +274,19 @@ class PlaybackService : MediaSessionService() {
             if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED)) {
                 scheduleIdleClose()
             }
+        }
+
+        // Wywoływane przed onMediaItemTransition, więc zapis kolejki przy zmianie utworu ma już nową listę.
+        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+            queueChanged = true
+        }
+
+        /** Skok w trakcie przenikania (inny utwór, suwak) kończy je od razu. */
+        override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            if (reason != Player.DISCONTINUITY_REASON_SEEK || crossfading || tailJob?.isActive != true) return
+            fadeJob?.cancel()
+            stopTail()
+            player.volume = 1f
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -336,13 +387,14 @@ class PlaybackService : MediaSessionService() {
                     if (pendingId == null) pendingId = player.currentMediaItem?.mediaId?.toLongOrNull()
                     if (pendingListen > 60_000) flushListen()
                     val dur = player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
-                    val need = minOf(dur * Graph.settings.value.countPlayPercent / 100, 4 * 60_000L)
+                    // Przy przenikaniu utwór kończy się w odtwarzaczu wcześniej – próg bliski 100% musi być osiągalny.
+                    val need = minOf(dur * Graph.settings.value.countPlayPercent / 100, 4 * 60_000L, dur - Graph.settings.value.crossfadeSec * 1000L - 2000L).coerceAtLeast(1000)
                     if (!counted && listenedMs >= need) {
                         counted = true
                         player.currentMediaItem?.mediaId?.toLongOrNull()?.let { id ->
                             Graph.userData.recordPlay(id)
                             val s = Graph.settings.value
-                            if (s.scrobble) Graph.library.get(id)?.let { ListenBrainz.scrobble(s.listenBrainzToken, it, (now - listenedMs) / 1000) }
+                            if (s.scrobble) Graph.library.get(id)?.let { ListenBrainz.scrobble(this@PlaybackService, s.listenBrainzToken, it, (now - listenedMs) / 1000) }
                         }
                     }
                     if (++saveCounter >= 10) { saveCounter = 0; saveQueue() }
@@ -379,7 +431,80 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    // ---------- Przenikanie utworów ----------
+
+    private val tail by lazy { TailPlayer(this) }
+    private var tailJob: Job? = null
+
+    private fun stopTail() {
+        tailJob?.cancel()
+        tailJob = null
+        tail.release()
+    }
+
+    /** Długość przenikania z bieżącego utworu do następnego (0 – nie teraz). */
+    private fun crossfadeMs(): Long {
+        val s = Graph.settings.value
+        if (s.crossfadeSec <= 0 || player.repeatMode == Player.REPEAT_MODE_ONE || Graph.sleepEndOfTrack.value || !player.hasNextMediaItem()) return 0
+        fun track(i: Int) = player.getMediaItemAt(i).mediaId.toLongOrNull()?.let { Graph.library.get(it) }
+        return Crossfade.length(s.crossfadeSec, track(player.currentMediaItemIndex), track(player.nextMediaItemIndex), player.duration.coerceAtLeast(0))
+    }
+
+    /** Przed końcem utworu przygotowuje drugi odtwarzacz, a w odpowiedniej chwili oddaje mu końcówkę. */
+    private fun crossfadeLoop() {
+        scope.launch {
+            while (isActive) {
+                delay(if (Graph.settings.value.crossfadeSec > 0 && player.isPlaying) 100 else 1000)
+                if (!player.isPlaying || tailJob?.isActive == true || fadeJob?.isActive == true) continue
+                val len = crossfadeMs()
+                if (len == 0L) continue
+                val item = player.currentMediaItem ?: continue
+                val speed = player.playbackParameters.speed
+                val left = player.duration - (len * speed).toLong() - player.currentPosition
+                when {
+                    left > 5000 * speed -> tail.release()
+                    left > 300 * speed -> tail.prepare(item, player.currentPosition + left, player.playbackParameters, player.audioSessionId)
+                    // Skok suwakiem w sam koniec albo wolny odczyt pliku: bez przygotowanego toru przejście jest zwykłe.
+                    left > -500 * speed && tail.isPreparedFor(item) -> tailJob = scope.launch { crossfade(len, left, speed) }
+                    else -> tail.release()
+                }
+            }
+        }
+    }
+
+    private suspend fun crossfade(len: Long, left: Long, speed: Float) {
+        val item = player.currentMediaItem ?: return
+        if (left > 0) delay((left / speed).toLong())
+        tail.play()
+        // Drugi tor musi naprawdę zabrzmieć, zanim pierwszy przejdzie dalej – inaczej byłaby przerwa.
+        val from = tail.position
+        repeat(50) { if (tail.isPlaying && tail.position > from) return@repeat; delay(5) }
+        if (!tail.isPlaying || !player.isPlaying || player.currentMediaItem !== item && player.currentMediaItem?.mediaId != item.mediaId || !player.hasNextMediaItem()) { tail.release(); return }
+        tail.volume = 1f
+        player.volume = 0f
+        crossfading = true
+        player.seekToNextMediaItem()
+        crossfading = false
+        fadeJob = scope.launch {
+            // Krzywa o stałej mocy: suma głośności nie zapada się w połowie.
+            val steps = (len / 25).coerceAtLeast(1).toInt()
+            for (i in 1..steps) {
+                val x = i / steps.toFloat() * (Math.PI / 2).toFloat()
+                player.volume = kotlin.math.sin(x)
+                tail.volume = kotlin.math.cos(x)
+                delay(25)
+            }
+            player.volume = 1f
+        }
+        fadeJob?.join()
+        tail.release()
+    }
+
+    /** Przejście wywołane przez samo przenikanie, a nie przez użytkownika. */
+    private var crossfading = false
+
     private fun fadePlay() {
+        if (fadeJob?.isActive == true && tailJob?.isActive == true && player.isPlaying) return
         fadeJob?.cancel()
         if (!Graph.settings.value.fade) {
             player.volume = 1f
@@ -393,6 +518,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun fadePause(ms: Long = 250) {
         fadeJob?.cancel()
+        stopTail()
         if (!player.isPlaying || (!Graph.settings.value.fade && ms <= 250)) {
             player.pause()
             player.volume = 1f
@@ -429,14 +555,16 @@ class PlaybackService : MediaSessionService() {
             }
         }
         // Profil korektora wg aktualnego wyjścia (słuchawki / Bluetooth / USB / głośnik).
-        val profileCb = object : AudioDeviceCallback() {
+        val profiles = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = Dsp.switchProfile(currentOutputKind())
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = Dsp.switchProfile(currentOutputKind())
         }
-        audioManager.registerAudioDeviceCallback(profileCb, Handler(Looper.getMainLooper()))
+        audioManager.registerAudioDeviceCallback(profiles, Handler(Looper.getMainLooper()))
+        profileCallback = profiles
         Dsp.switchProfile(currentOutputKind())
         // Przy rejestracji system zgłasza już podłączone urządzenia – ignorujemy pierwsze wywołanie.
         Handler(Looper.getMainLooper()).postDelayed({
+            if (session == null) return@postDelayed
             audioManager.registerAudioDeviceCallback(cb, Handler(Looper.getMainLooper()))
             headsetCallback = cb
         }, 1500)
@@ -454,12 +582,17 @@ class PlaybackService : MediaSessionService() {
 
     private fun prefs() = getSharedPreferences("openamp_queue", MODE_PRIVATE)
 
+    private var queueChanged = false
+
     private fun saveQueue() {
         if (!Graph.settings.value.rememberQueue) return
-        val ids = (0 until player.mediaItemCount).joinToString(",") { player.getMediaItemAt(it).mediaId }
-        prefs().edit()
-            .putString("ids", ids)
-            .putInt("index", player.currentMediaItemIndex)
+        val e = prefs().edit()
+        // Sama lista zmienia się rzadko, a pozycja zapisuje się co 10 s – tysięcy identyfikatorów nie składamy za każdym razem.
+        if (queueChanged) {
+            queueChanged = false
+            e.putString("ids", (0 until player.mediaItemCount).joinToString(",") { player.getMediaItemAt(it).mediaId })
+        }
+        e.putInt("index", player.currentMediaItemIndex)
             .putLong("pos", player.currentPosition.coerceAtLeast(0))
             .apply()
     }
@@ -470,14 +603,17 @@ class PlaybackService : MediaSessionService() {
         if (ids.isEmpty()) return
         withContext(Dispatchers.IO) { Graph.ensureScanned() }
         if (player.mediaItemCount > 0) return
-        val items = ids.mapNotNull { Graph.library.get(it)?.toMediaItem() }
+        val saved = prefs().getInt("index", 0)
+        val found = ids.withIndex().filter { Graph.library.get(it.value) != null }
+        val items = found.mapNotNull { Graph.library.get(it.value)?.toMediaItem() }
         if (items.isEmpty()) return
-        val index = prefs().getInt("index", 0).coerceIn(0, items.size - 1)
-        player.setMediaItems(items, index, prefs().getLong("pos", 0))
+        // Brakujące utwory przesuwają numerację – szukamy tego, który grał, albo następnego po nim.
+        val index = found.indexOfFirst { it.index >= saved }.takeIf { it >= 0 } ?: 0
+        player.setMediaItems(items, index, if (found[index].index == saved) prefs().getLong("pos", 0) else 0)
         player.prepare()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         saveQueue()
@@ -494,6 +630,9 @@ class PlaybackService : MediaSessionService() {
         saveQueue()
         flushListen()
         headsetCallback?.let { audioManager.unregisterAudioDeviceCallback(it) }
+        profileCallback?.let { audioManager.unregisterAudioDeviceCallback(it) }
+        stopTail()
+        Graph.userData.flush()
         scope.cancel()
         AudioFx.release()
         session?.run {

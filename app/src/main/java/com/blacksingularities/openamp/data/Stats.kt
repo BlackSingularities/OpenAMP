@@ -4,10 +4,14 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 data class PlayStat(val count: Int = 0, val lastPlayed: Long = 0L, val listenMs: Long = 0L)
 
@@ -17,6 +21,8 @@ data class UserData(
     /** „Nie lubię” – pomijane w miksach i sprytnym mieszaniu. */
     val disliked: Set<Long> = emptySet(),
     val playlists: List<Playlist> = emptyList(),
+    /** Inteligentne playlisty z regułami użytkownika. */
+    val rulePlaylists: List<RulePlaylist> = emptyList(),
     /** Czas słuchania w poszczególnych dniach (numer dnia od 1970 → ms). */
     val daily: Map<Long, Long> = emptyMap(),
     /** Czas słuchania w poszczególnych godzinach doby (0–23 → ms), zbierany od wersji 2.1. */
@@ -25,28 +31,67 @@ data class UserData(
 
 /**
  * Statystyki odtworzeń, ulubione i playlisty użytkownika – jeden plik JSON w pamięci aplikacji.
- * Zapis jest atomowy (plik tymczasowy + zamiana).
+ * Zapis odbywa się w tle (zmiany z krótkiego czasu razem), atomowo, z zachowaniem poprzedniej wersji pliku.
  */
-class UserDataStore(context: Context) {
-    private val file = File(context.filesDir, "userdata.json")
+class UserDataStore(private val file: File) {
+    constructor(context: Context) : this(File(context.filesDir, "userdata.json"))
+
+    private val backup = File(file.parentFile, file.name + ".bak")
+
+    /** Skąd wzięte dane, gdy właściwego pliku nie dało się odczytać. */
+    enum class Recovery { NONE, FROM_BACKUP, LOST }
+    var recovery = Recovery.NONE
+        private set
+
+    /** Ścieżki zapamiętanych utworów – pozwalają je odnaleźć, gdy MediaStore nada im nowe identyfikatory. */
+    @Volatile
+    var refs: Map<Long, TrackRef> = emptyMap()
+        private set
+
+    /** Pliki na urządzeniu z ostatniego skanu – ścieżki dla utworów dodanych po nim. */
+    @Volatile
+    var device: Map<Long, TrackRef> = emptyMap()
+
+    private val saver = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "userdata").apply { isDaemon = true } }
+    private var pending: ScheduledFuture<*>? = null
     private val _state = MutableStateFlow(load())
     val state: StateFlow<UserData> = _state.asStateFlow()
     val value: UserData get() = _state.value
 
-    @Synchronized
-    private fun update(block: (UserData) -> UserData) {
-        _state.value = block(_state.value)
-        save(_state.value)
+    init {
+        // Odzyskane dane od razu trafiają do właściwego pliku – inaczej komunikat wracałby przy każdym starcie.
+        if (recovery != Recovery.NONE) scheduleSave()
     }
 
-    fun recordPlay(trackId: Long) = update { d ->
+    @Synchronized
+    private fun update(block: (UserData) -> UserData) {
+        val next = block(_state.value)
+        if (next == _state.value) return
+        _state.value = next
+        scheduleSave()
+    }
+
+    @Synchronized
+    private fun scheduleSave() {
+        if (pending?.isDone == false) return
+        pending = saver.schedule({ runCatching { write() } }, 500, TimeUnit.MILLISECONDS)
+    }
+
+    /** Zapisuje od razu – przed przejściem aplikacji w tło i zamknięciem serwisu. */
+    fun flush() {
+        val waiting = synchronized(this) { pending?.takeIf { !it.isDone } }
+        if (waiting != null) { waiting.cancel(false); runCatching { write() } }
+    }
+
+    // Ujemne identyfikatory mają pliki otwarte spoza biblioteki – nie trafiają do statystyk ani list.
+    fun recordPlay(trackId: Long) = if (trackId < 0) Unit else update { d ->
         val s = d.stats[trackId] ?: PlayStat()
         d.copy(stats = d.stats + (trackId to s.copy(count = s.count + 1, lastPlayed = System.currentTimeMillis())))
     }
 
     /** Dopisuje faktycznie przesłuchany czas (do statystyk i wykresu dni). */
     fun recordListen(trackId: Long, ms: Long) {
-        if (ms <= 0) return
+        if (ms <= 0 || trackId < 0) return
         update { d ->
             val s = d.stats[trackId] ?: PlayStat()
             val day = Math.floorDiv(System.currentTimeMillis() + java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()), 86_400_000L)
@@ -59,35 +104,37 @@ class UserDataStore(context: Context) {
         }
     }
 
-    /** Usuwa z playlist i ulubionych utwory, których pliku już nie ma na urządzeniu. Zwraca liczbę usuniętych pozycji. */
-    fun pruneMissing(existing: Set<Long>): Int {
-        val d = value
-        val removed = d.playlists.sumOf { p -> p.trackIds.count { it !in existing } } +
-            d.favorites.count { it !in existing } + d.disliked.count { it !in existing }
-        if (removed == 0) return 0
-        update { u ->
-            u.copy(
-                playlists = u.playlists.map { p -> p.copy(trackIds = p.trackIds.filter { it in existing }) },
-                favorites = u.favorites.filterTo(HashSet()) { it in existing },
-                disliked = u.disliked.filterTo(HashSet()) { it in existing },
-            )
-        }
-        return removed
+    /** Nowe identyfikatory przeniesionych plików i usunięcie tych, których na pewno już nie ma. */
+    fun relink(plan: DeviceIndex.Plan) {
+        if (plan.moved.isEmpty() && plan.gone.isEmpty()) return
+        synchronized(this) { refs = refs.entries.mapNotNull { (id, r) -> plan.apply(id)?.let { it to r } }.toMap() }
+        update { it.relink(plan::apply) }
     }
+
+    /** Po dopasowaniu do urządzenia: aktualne ścieżki używanych utworów ([extra] – z analizy AI). */
+    @Synchronized
+    fun refreshRefs(extra: Set<Long>) {
+        val next = (value.usedIds() + extra).mapNotNull { id -> (device[id] ?: refs[id])?.let { id to it } }.toMap()
+        if (next == refs) return
+        refs = next
+        scheduleSave()
+    }
+
+    fun replace(data: UserData) = update { data }
 
     fun clearStats() = update { it.copy(stats = emptyMap(), daily = emptyMap(), hourly = emptyMap()) }
 
     fun toggleFavorite(trackId: Long) = update { d ->
-        d.copy(favorites = if (trackId in d.favorites) d.favorites - trackId else d.favorites + trackId)
+        if (trackId < 0) d else d.copy(favorites = if (trackId in d.favorites) d.favorites - trackId else d.favorites + trackId)
     }
 
     fun toggleDislike(trackId: Long) = update { d ->
-        d.copy(disliked = if (trackId in d.disliked) d.disliked - trackId else d.disliked + trackId, favorites = d.favorites - trackId)
+        if (trackId < 0) d else d.copy(disliked = if (trackId in d.disliked) d.disliked - trackId else d.disliked + trackId, favorites = d.favorites - trackId)
     }
 
     fun createPlaylist(name: String, ids: List<Long> = emptyList()): String {
         val id = UUID.randomUUID().toString()
-        update { it.copy(playlists = it.playlists + Playlist(id, name, ids)) }
+        update { it.copy(playlists = it.playlists + Playlist(id, name, ids.filter { it >= 0 })) }
         return id
     }
 
@@ -97,13 +144,18 @@ class UserDataStore(context: Context) {
 
     fun deletePlaylist(id: String) = update { d -> d.copy(playlists = d.playlists.filterNot { it.id == id }) }
 
-    fun addToPlaylist(id: String, ids: List<Long>) = update { d ->
-        d.copy(playlists = d.playlists.map { if (it.id == id) it.copy(trackIds = it.trackIds + ids) else it })
+    fun restorePlaylist(p: Playlist, at: Int) = update { d ->
+        if (d.playlists.any { it.id == p.id }) d else d.copy(playlists = d.playlists.toMutableList().apply { add(at.coerceIn(0, size), p) })
     }
 
-    fun removeFromPlaylist(id: String, index: Int) = update { d ->
+    fun addToPlaylist(id: String, ids: List<Long>) = update { d ->
+        d.copy(playlists = d.playlists.map { if (it.id == id) it.copy(trackIds = it.trackIds + ids.filter { t -> t >= 0 }) else it })
+    }
+
+    /** [index] – miejsce w [Playlist.trackIds]; [trackId] pilnuje, że to nadal ten sam utwór. */
+    fun removeFromPlaylist(id: String, index: Int, trackId: Long) = update { d ->
         d.copy(playlists = d.playlists.map {
-            if (it.id == id && index in it.trackIds.indices) it.copy(trackIds = it.trackIds.toMutableList().apply { removeAt(index) }) else it
+            if (it.id == id && it.trackIds.getOrNull(index) == trackId) it.copy(trackIds = it.trackIds.toMutableList().apply { removeAt(index) }) else it
         })
     }
 
@@ -114,49 +166,37 @@ class UserDataStore(context: Context) {
         })
     }
 
-    private fun load(): UserData = runCatching {
-        if (!file.exists()) return UserData()
-        val o = JSONObject(file.readText())
-        val stats = HashMap<Long, PlayStat>()
-        o.optJSONObject("stats")?.let { s ->
-            for (k in s.keys()) {
-                val a = s.getJSONArray(k)
-                stats[k.toLong()] = PlayStat(a.getInt(0), a.getLong(1), a.optLong(2, 0L))
-            }
-        }
-        val fav = HashSet<Long>()
-        o.optJSONArray("favorites")?.let { a -> for (i in 0 until a.length()) fav += a.getLong(i) }
-        val lists = ArrayList<Playlist>()
-        o.optJSONArray("playlists")?.let { a ->
-            for (i in 0 until a.length()) {
-                val p = a.getJSONObject(i)
-                val t = p.getJSONArray("tracks")
-                lists += Playlist(p.getString("id"), p.getString("name"), List(t.length()) { t.getLong(it) })
-            }
-        }
-        val dis = HashSet<Long>()
-        o.optJSONArray("disliked")?.let { a -> for (i in 0 until a.length()) dis += a.getLong(i) }
-        val daily = HashMap<Long, Long>()
-        o.optJSONObject("daily")?.let { dd -> for (k in dd.keys()) daily[k.toLong()] = dd.getLong(k) }
-        val hourly = HashMap<Int, Long>()
-        o.optJSONObject("hourly")?.let { hh -> for (k in hh.keys()) hourly[k.toInt()] = hh.getLong(k) }
-        UserData(stats = stats, favorites = fav, disliked = dis, playlists = lists, daily = daily, hourly = hourly)
-    }.getOrDefault(UserData())
+    fun saveRules(p: RulePlaylist) = update { d ->
+        d.copy(rulePlaylists = if (d.rulePlaylists.any { it.id == p.id }) d.rulePlaylists.map { if (it.id == p.id) p else it } else d.rulePlaylists + p)
+    }
 
-    private fun save(d: UserData) {
-        val o = JSONObject()
-        o.put("stats", JSONObject().apply { d.stats.forEach { (k, v) -> put(k.toString(), JSONArray().put(v.count).put(v.lastPlayed).put(v.listenMs)) } })
-        o.put("daily", JSONObject().apply { d.daily.forEach { (k, v) -> put(k.toString(), v) } })
-        o.put("hourly", JSONObject().apply { d.hourly.forEach { (k, v) -> put(k.toString(), v) } })
-        o.put("favorites", JSONArray(d.favorites.toList()))
-        o.put("disliked", JSONArray(d.disliked.toList()))
-        o.put("playlists", JSONArray().apply {
-            d.playlists.forEach { p -> put(JSONObject().put("id", p.id).put("name", p.name).put("tracks", JSONArray(p.trackIds))) }
-        })
-        runCatching {
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(o.toString())
-            tmp.renameTo(file)
-        }
+    fun deleteRules(id: String) = update { d -> d.copy(rulePlaylists = d.rulePlaylists.filterNot { it.id == id }) }
+
+    private fun read(f: File): UserData? = runCatching {
+        val (data, r) = UserDataCodec.decode(JSONObject(f.readText()))
+        refs = r
+        data
+    }.getOrNull()
+
+    private fun load(): UserData {
+        if (!file.exists() && !backup.exists()) return UserData()
+        if (file.exists()) read(file)?.let { return it }
+        // Uszkodzony plik zostaje pod inną nazwą, żeby następny zapis go nie zniszczył.
+        if (file.exists()) runCatching { Files.move(file.toPath(), File(file.parentFile, "userdata-corrupt.json").toPath(), StandardCopyOption.REPLACE_EXISTING) }
+        val old = if (backup.exists()) read(backup) else null
+        recovery = if (old != null) Recovery.FROM_BACKUP else Recovery.LOST
+        return old ?: UserData()
+    }
+
+    private val writeLock = Any()
+
+    private fun write() = synchronized(writeLock) {
+        val d = value
+        val used = d.usedIds()
+        val r = refs + used.filter { it !in refs }.mapNotNull { id -> device[id]?.let { id to it } }
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        tmp.writeText(UserDataCodec.encode(d, r).toString())
+        if (file.exists()) Files.move(file.toPath(), backup.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
     }
 }

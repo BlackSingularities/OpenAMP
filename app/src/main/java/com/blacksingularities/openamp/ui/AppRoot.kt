@@ -1,5 +1,8 @@
 package com.blacksingularities.openamp.ui
 
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -138,7 +141,13 @@ private fun Main(vm: MainViewModel) {
     val snackbar = remember { SnackbarHostState() }
     val track by vm.currentTrack.collectAsState()
     val hints = remember { HintState() }
-    LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
+    LaunchedEffect(Unit) { 
+        // Nowy komunikat zastępuje poprzedni – „Cofnij” musi pojawić się od razu po akcji.
+        vm.messages.collectLatest { m ->
+            val r = snackbar.showSnackbar(m.text, m.undo?.let { tr("Cofnij") }, duration = if (m.undo != null) SnackbarDuration.Long else SnackbarDuration.Short)
+            if (r == SnackbarResult.ActionPerformed) m.undo?.invoke()
+        }
+    }
     BackHandler(enabled = vm.menuOpen || vm.queueOpen || vm.stack.size > 1) { vm.back() }
     val onPlayer = vm.route == Route.Player
     // Faktyczna wysokość dolnego paska (zależy od skali czcionki), żeby treść nigdy pod niego nie wchodziła.
@@ -198,6 +207,7 @@ private fun Main(vm: MainViewModel) {
     }
     if (vm.menuOpen) MenuSheet(vm)
     DeleteHost(vm)
+    TagEditHost(vm)
     UpdateDialog(vm)
 }
 
@@ -218,8 +228,8 @@ private fun BottomBar(vm: MainViewModel, modifier: Modifier = Modifier) {
         TabItem(Icons.Rounded.Equalizer, tr("Korektor"), r == Route.Equalizer) {
             if (r == Route.Equalizer) vm.nowPlayingOpen = true else vm.goTab(Route.Equalizer)
         }
-        TabItem(Icons.Rounded.Search, tr("Szukaj"), vm.searchOpen) {
-            if (vm.searchOpen) vm.closeSearch() else vm.openSearch()
+        TabItem(Icons.Rounded.Search, tr("Szukaj"), vm.searchVisible) {
+            if (vm.searchVisible) vm.closeSearch() else vm.openSearch()
         }
         TabItem(Icons.Rounded.Menu, tr("Menu"), vm.menuOpen) { vm.menuOpen = true }
     }

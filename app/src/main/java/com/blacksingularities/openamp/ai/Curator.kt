@@ -1,6 +1,8 @@
 package com.blacksingularities.openamp.ai
 
 import android.content.Context
+import com.blacksingularities.openamp.data.DeviceIndex
+import com.blacksingularities.openamp.data.apply
 import com.blacksingularities.openamp.data.Smart
 import com.blacksingularities.openamp.data.Track
 import com.blacksingularities.openamp.data.UserData
@@ -146,13 +148,14 @@ class CuratorStore(context: Context) {
         save(_state.value)
     }
 
-    fun pruneMissing(existing: Set<Long>) {
-        val c = value
-        if (c.knownIds().all { it in existing }) return
+    /** Nowe identyfikatory przeniesionych plików i usunięcie skasowanych. */
+    fun relink(plan: DeviceIndex.Plan) {
+        if (value.knownIds().none { plan.apply(it) != it }) return
         update { u ->
             u.copy(
-                categories = u.categories.map { it.copy(trackIds = it.trackIds.filter { id -> id in existing }) }.filter { it.trackIds.isNotEmpty() },
-                mixes = u.mixes.map { it.copy(trackIds = it.trackIds.filter { id -> id in existing }) }.filter { it.trackIds.isNotEmpty() },
+                categories = u.categories.map { it.copy(trackIds = it.trackIds.mapNotNull(plan::apply)) }.filter { it.trackIds.isNotEmpty() },
+                mixes = u.mixes.map { it.copy(trackIds = it.trackIds.mapNotNull(plan::apply)) }.filter { it.trackIds.isNotEmpty() },
+                analyzedIds = u.analyzedIds.mapTo(HashSet()) { plan.moved[it] ?: it },
             )
         }
     }
@@ -209,7 +212,11 @@ class CuratorStore(context: Context) {
             source = runCatching { CurationSource.valueOf(o.optString("source")) }.getOrDefault(CurationSource.NONE),
             dismissedAt = o.optInt("dismissedAt"),
         )
-    }.getOrDefault(Curation())
+    }.getOrElse {
+        // Uszkodzony plik zostaje pod inną nazwą, żeby następny zapis go nie zniszczył.
+        file.renameTo(File(file.parentFile, "curation-corrupt.json"))
+        Curation()
+    }
 
     private fun save(c: Curation) {
         val o = JSONObject()

@@ -32,7 +32,8 @@ object Spectrum {
  * Procesor w torze ExoPlayera: przepuszcza dźwięk bez zmian, a z kopii próbek liczy FFT.
  * Dzięki temu wizualizacja nie wymaga uprawnienia do mikrofonu (jak android.media.audiofx.Visualizer).
  */
-class SpectrumProcessor : BaseAudioProcessor() {
+/** [publish] = false – tor pomocniczy, który nie steruje wizualizacją. */
+class SpectrumProcessor(private val publish: Boolean = true) : BaseAudioProcessor() {
     private val n = 2048
     private val window = FloatArray(n) { (0.5 - 0.5 * cos(2 * PI * it / (n - 1))).toFloat() }
     private val ring = FloatArray(n)
@@ -51,6 +52,7 @@ class SpectrumProcessor : BaseAudioProcessor() {
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         // Inny format niż 16-bit / float PCM – widmo nieaktywne, dźwięk przechodzi bez zmian.
         val enc = inputAudioFormat.encoding
+        if (!publish && enc != C.ENCODING_PCM_FLOAT) return AudioProcessor.AudioFormat.NOT_SET
         if (enc != C.ENCODING_PCM_16BIT && enc != C.ENCODING_PCM_FLOAT) return AudioProcessor.AudioFormat.NOT_SET
         float = enc == C.ENCODING_PCM_FLOAT
         channels = inputAudioFormat.channelCount
@@ -116,7 +118,7 @@ class SpectrumProcessor : BaseAudioProcessor() {
         }
         val wave = FloatArray(Spectrum.WAVE) { i -> ring[(ringPos + n - Spectrum.WAVE * 4 + i * 4) % n] }
         val level = (sqrt(rms / n) * 3f).coerceIn(0f, 1f)
-        Spectrum.frames.value = SpectrumFrame(bands, level, wave, ++serial)
+        if (publish) Spectrum.frames.value = SpectrumFrame(bands, level, wave, ++serial)
     }
 
     override fun onFlush() {

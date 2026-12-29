@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Klucze API i tokeny nie trafiają do kopii w chmurze ani na nowy telefon. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="openamp_ai.xml" />
+        <exclude domain="sharedpref" path="openamp_secrets.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="openamp_ai.xml" />
+        <exclude domain="sharedpref" path="openamp_secrets.xml" />
+    </device-transfer>
+</data-extraction-rules>

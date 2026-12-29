@@ -1,5 +1,9 @@
 package com.blacksingularities.openamp.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -225,6 +229,8 @@ fun TrackCollection(
     showArt: Boolean = true,
     numbered: Boolean = false,
     menuExtra: ((Int) -> (@Composable (close: () -> Unit) -> Unit))? = null,
+    /** Zmiana kolejności przeciąganiem (skąd, dokąd); null – lista ma stałą kolejność. */
+    onMove: ((Int, Int) -> Unit)? = null,
 ) {
     val ps by vm.player.state.collectAsState()
     val data by vm.userData.collectAsState()
@@ -254,10 +260,15 @@ fun TrackCollection(
             }
         }
     } else {
-        LazyColumn(contentPadding = padding) {
+        val listState = rememberLazyListState()
+        val reorder = if (onMove != null) rememberReorder(listState, tracks.map { it.id }, header = 1) else null
+        LazyColumn(state = listState, contentPadding = padding) {
             item { header() }
-            itemsIndexed(tracks, key = { i, t -> "${t.id}_$i" }) { i, t ->
-                Box {
+            // Przy przeciąganiu wiersze stoją w kolejności z [Reorder], a kluczem jest miejsce w liście.
+            itemsIndexed(tracks, key = { n, t -> reorder?.order?.getOrNull(n) ?: "${t.id}_$n" }) { n, _ ->
+                val i = reorder?.order?.getOrNull(n) ?: n
+                val t = tracks.getOrNull(i) ?: return@itemsIndexed
+                Box(if (reorder != null) Modifier.reorderItem(reorder, i) else Modifier) {
                     TrackRow(
                         t, current = ps.trackId == t.id, playing = ps.isPlaying,
                         onClick = { vm.player.play(tracks, i) },
@@ -265,6 +276,7 @@ fun TrackCollection(
                         compact = mode == ViewMode.COMPACT,
                         trailingInfo = info(t),
                         showArt = showArt,
+                        handle = if (reorder != null && onMove != null) ({ DragHandle(reorder, i, onMove) }) else null,
                         leading = if (numbered) ({
                             Text(
                                 if (t.trackNumber > 0) t.trackNumber.toString() else "–",
@@ -365,8 +377,24 @@ fun PlaylistsTab(vm: MainViewModel, tracks: List<Track>, padding: PaddingValues)
     if (creating) NameDialog(tr("Nowa playlista"), tr("Nazwa playlisty"), "", { creating = false }) {
         com.blacksingularities.openamp.Graph.userData.createPlaylist(it); creating = false
     }
+    var newRules by remember { mutableStateOf(false) }
+    if (newRules) RuleEditor(vm, null) { newRules = false }
+    // Pliki .m3u mają na różnych urządzeniach różne typy (albo żaden) – wybór sprawdza dopiero odczyt.
+    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) vm.importM3u(it) }
+    val byId = remember(tracks) { tracks.associateBy { it.id } }
     LazyColumn(contentPadding = padding) {
-        item { SectionTitle(tr("Inteligentne playlisty")) }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SectionTitle(tr("Inteligentne playlisty"), Modifier.weight(1f))
+                IconButton(onClick = { newRules = true }) { Icon(Icons.Rounded.Add, tr("Nowa inteligentna playlista"), tint = MaterialTheme.colorScheme.primary) }
+            }
+        }
+        items(data.rulePlaylists, key = { "rule:" + it.id }) { p ->
+            val list = remember(tracks, data, p) { p.tracks(tracks, data) }
+            PlaylistRow(p.name, plural(list.size, "{0} utwór", "{0} utwory", "{0} utworów"), Icons.Rounded.Tune, list.firstOrNull()) {
+                vm.open(Route.Detail(DetailKind.SMART, "rule:" + p.id))
+            }
+        }
         items(SmartList.entries) { kind ->
             val list = remember(tracks, data) { LibraryOps.smart(tracks, kind, data) }
             PlaylistRow(kind.label(), plural(list.size, "{0} utwór", "{0} utwory", "{0} utworów"), kind.icon(), list.firstOrNull()) {
@@ -376,12 +404,13 @@ fun PlaylistsTab(vm: MainViewModel, tracks: List<Track>, padding: PaddingValues)
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SectionTitle(tr("Twoje playlisty"), Modifier.weight(1f))
+                IconButton(onClick = { import.launch(arrayOf("*/*")) }) { Icon(Icons.Rounded.FileDownload, tr("Importuj playlistę (M3U)"), tint = MaterialTheme.colorScheme.primary) }
                 IconButton(onClick = { creating = true }) { Icon(Icons.Rounded.Add, tr("Nowa playlista"), tint = MaterialTheme.colorScheme.primary) }
             }
         }
         items(data.playlists, key = { it.id }) { p: Playlist ->
-            val first = p.trackIds.firstNotNullOfOrNull { id -> tracks.firstOrNull { it.id == id } }
-            PlaylistRow(p.name, plural(p.trackIds.size, "{0} utwór", "{0} utwory", "{0} utworów"), Icons.AutoMirrored.Rounded.PlaylistPlay, first) {
+            val list = remember(byId, p) { p.trackIds.mapNotNull { byId[it] } }
+            PlaylistRow(p.name, plural(list.size, "{0} utwór", "{0} utwory", "{0} utworów"), Icons.AutoMirrored.Rounded.PlaylistPlay, list.firstOrNull()) {
                 vm.open(Route.Detail(DetailKind.PLAYLIST, p.id))
             }
         }
